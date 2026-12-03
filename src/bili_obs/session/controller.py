@@ -1,0 +1,644 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from contextlib import suppress
+from typing import Any
+
+from PySide6.QtCore import QObject, QThreadPool, Signal
+
+from ..bilibili.auth import AuthService
+from ..bilibili.client import BiliClient
+from ..bilibili.live import LiveService
+from ..danmaku.engine import DanmakuEngine
+from ..danmaku.models import DanmakuConfig
+from ..errors import BiliError, ObsError
+from ..models import (
+    Account,
+    AreaGroup,
+    LivePhase,
+    ObsConnectionInfo,
+    ObsStreamSettings,
+    StartOutcome,
+    StreamCredentials,
+)
+from ..obs.listener import ObsEventListener, obs_state_is_stopped
+from ..obs.service import ObsService
+from ..security.redaction import redactor
+from ..security.secrets_store import SecretsStore
+from ..settings import SettingsStore
+from ..workers import FunctionTask
+from .state import SessionState
+
+logger = logging.getLogger(__name__)
+
+
+class AppController(QObject):
+    account_changed = Signal(object)
+    auth_required = Signal(str)
+    qr_ready = Signal(object)
+    login_status = Signal(int, str)
+    areas_changed = Signal(object)
+    phase_changed = Signal(str, str)
+    stream_ready = Signal(object)
+    face_required = Signal(object)
+    face_verified = Signal(bool)
+    warning = Signal(str)
+    error = Signal(str)
+    busy_changed = Signal(bool)
+    obs_connection_changed = Signal(bool, str)
+    obs_status_changed = Signal(str)
+    obs_test_result = Signal(bool, str)
+    obs_stopped_while_live = Signal()
+    danmaku_message = Signal(object)
+    danmaku_status = Signal(str)
+    danmaku_connected = Signal(bool)
+    settings_changed = Signal()
+    shutdown_ready = Signal()
+
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        settings_store: SettingsStore | None = None,
+        secrets_store: SecretsStore | None = None,
+        client: BiliClient | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.settings_store = settings_store or SettingsStore()
+        self.secrets_store = secrets_store or SecretsStore()
+        secrets = self.secrets_store.load()
+        self.account: Account | None = None
+        self.areas: list[AreaGroup] = []
+        self.state = SessionState()
+        self.client = client or BiliClient()
+        self.auth = AuthService(self.client, self.secrets_store)
+        self.live = LiveService(self.client)
+        self.danmaku = DanmakuEngine(self)
+        self.danmaku.message_received.connect(self.danmaku_message)
+        self.danmaku.status_changed.connect(self.danmaku_status)
+        self.danmaku.connected_changed.connect(self.danmaku_connected)
+        self.danmaku.error_occurred.connect(self.error.emit)
+        self._danmaku_connected = False
+        self.danmaku.connected_changed.connect(self._on_danmaku_connected)
+        self.obs = ObsService(
+            self.settings.obs_host,
+            self.settings.obs_port,
+            secrets.obs_password,
+        )
+        self._obs_password = secrets.obs_password
+        self.listener: ObsEventListener | None = None
+        self._tasks: set[FunctionTask] = set()
+        self._busy_count = 0
+        self._qr_inflight = False
+        self._qr_key: str | None = None
+        self._face_inflight = False
+        self._last_start_args: tuple[str, int] | None = None
+        self._obs_snapshot: ObsStreamSettings | None = None
+        self._obs_push_inflight = False
+        self._stop_after_obs_push = False
+        self._obs_prompt_active = False
+        self._shutting_down = False
+
+    @property
+    def settings(self):  # type: ignore[no-untyped-def]
+        return self.settings_store.data
+
+    @property
+    def phase(self) -> LivePhase:
+        return self.state.phase
+
+    @property
+    def is_live(self) -> bool:
+        return self.state.bili_live
+
+    @property
+    def obs_password(self) -> str:
+        return self._obs_password
+
+    def initialize(self) -> None:
+        self._run(self.auth.restore_session, self._on_restored, self._on_restore_failed)
+
+    def _on_restored(self, result: tuple[Account | None, str]) -> None:
+        account, message = result
+        if account is None:
+            self.state.logged_out()
+            self.phase_changed.emit(str(LivePhase.LOGGED_OUT), message or "请扫码登录")
+            self.auth_required.emit(message or "请扫码登录")
+            return
+        self._set_account(account)
+        self.state.logged_in()
+        self.phase_changed.emit(str(LivePhase.IDLE), "")
+        self.refresh_areas()
+        self.start_obs_listener()
+
+    def _on_restore_failed(self, message: str) -> None:
+        self.state.logged_out()
+        self.phase_changed.emit(str(LivePhase.LOGGED_OUT), message)
+        self.auth_required.emit(message)
+
+    def _set_account(self, account: Account | None) -> None:
+        self.account = account
+        if account is not None:
+            redactor.add_many(account.cookies)
+        self.account_changed.emit(account)
+
+    # ---------------------------------------------------------------- tasks
+    def _run(
+        self,
+        fn: Callable[[], Any],
+        on_ok: Callable[[Any], None],
+        on_err: Callable[[str], None] | None = None,
+        *,
+        busy: bool = False,
+    ) -> None:
+        if self._shutting_down:
+            return
+        task = FunctionTask(fn)
+        self._tasks.add(task)
+        if busy:
+            self._busy_count += 1
+            self.busy_changed.emit(True)
+
+        def cleanup() -> None:
+            self._tasks.discard(task)
+            if busy:
+                self._busy_count = max(0, self._busy_count - 1)
+                if self._busy_count == 0:
+                    self.busy_changed.emit(False)
+
+        def handle_ok(result: object) -> None:
+            try:
+                on_ok(result)
+            except Exception:
+                logger.exception("处理后台任务结果失败")
+                self.error.emit("操作结果处理失败，请查看日志后重试。")
+            finally:
+                cleanup()
+
+        def handle_err(message: str) -> None:
+            try:
+                if on_err is not None:
+                    on_err(message)
+                else:
+                    self.error.emit(message)
+            finally:
+                cleanup()
+
+        task.signals.finished.connect(handle_ok)
+        task.signals.failed.connect(handle_err)
+        QThreadPool.globalInstance().start(task)
+
+    # ------------------------------------------------------------- QR login
+    def request_qr(self) -> None:
+        if self._qr_inflight:
+            return
+        self._qr_inflight = True
+        self._run(self.auth.generate_qr, self._on_qr_ready, self._on_qr_failed)
+
+    def _on_qr_ready(self, qr: object) -> None:
+        self._qr_inflight = False
+        self._qr_key = getattr(qr, "key", None)
+        self.qr_ready.emit(qr)
+
+    def _on_qr_failed(self, message: str) -> None:
+        self._qr_inflight = False
+        self.login_status.emit(-1, message)
+
+    def poll_qr(self) -> None:
+        if self._qr_inflight or not self._qr_key:
+            return
+        self._qr_inflight = True
+        key = self._qr_key
+
+        def done(result: object) -> None:
+            self._qr_inflight = False
+            code = int(getattr(result, "code", -1))
+            self.login_status.emit(code, str(getattr(result, "message", "")))
+            if code == 0:
+                self._qr_key = None
+                account = getattr(result, "account", None)
+                if isinstance(account, Account):
+                    self._set_account(account)
+                    self.state.logged_in()
+                    self.phase_changed.emit(str(LivePhase.IDLE), "")
+                    self.refresh_areas()
+                    self.start_obs_listener()
+            elif code == 86038:
+                self._qr_key = None
+
+        def failed(message: str) -> None:
+            self._qr_inflight = False
+            self.login_status.emit(-1, message)
+
+        self._run(lambda: self.auth.poll_qr(key), done, failed)
+
+    def connect_danmaku(self) -> None:
+        if self.account is None:
+            self.error.emit("请先扫码登录，再连接弹幕。")
+            return
+        if self.danmaku.is_running:
+            return
+        try:
+            room_id = int(self.account.room_id)
+            uid = int(self.account.uid)
+        except (TypeError, ValueError):
+            self.error.emit("直播间号或账号 ID 格式不正确，请重新登录。")
+            return
+        config = DanmakuConfig(
+            room_id=room_id,
+            uid=uid,
+            cookies=dict(self.account.cookies),
+        )
+        self.danmaku.start(config)
+        self.danmaku_status.emit("正在连接弹幕服务器…")
+
+    def disconnect_danmaku(self) -> None:
+        if not self.danmaku.is_running:
+            self.danmaku_connected.emit(False)
+            return
+        self.danmaku.stop()
+        self.danmaku_status.emit("弹幕已断开")
+        self.danmaku_connected.emit(False)
+
+    def _on_danmaku_connected(self, connected: bool) -> None:
+        self._danmaku_connected = connected
+
+    def update_overlay_settings(self, **values: object) -> None:
+        int_fields = {
+            "overlay_x",
+            "overlay_y",
+            "overlay_w",
+            "overlay_h",
+            "overlay_opacity",
+            "overlay_font_size",
+        }
+        bool_fields = {
+            "overlay_visible",
+            "overlay_locked",
+            "overlay_auto_show",
+            "overlay_hotkey_enabled",
+            "auto_connect_danmaku",
+        }
+        for key, value in values.items():
+            if not hasattr(self.settings, key):
+                continue
+            if key in bool_fields:
+                setattr(self.settings, key, bool(value))
+            elif key in int_fields:
+                if key in ("overlay_x", "overlay_y") and value is None:
+                    setattr(self.settings, key, None)
+                elif isinstance(value, int) and not isinstance(value, bool):
+                    setattr(self.settings, key, value)
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    def logout(self) -> None:
+        if self.state.bili_live:
+            self.error.emit("直播进行中，请先停止直播再退出登录。")
+            return
+        self.disconnect_danmaku()
+        self.stop_obs_listener()
+        self.auth.logout()
+        self.account = None
+        self.areas = []
+        self._obs_password = self.secrets_store.load().obs_password
+        self._set_account(None)
+        self.areas_changed.emit([])
+        self.state.logged_out()
+        self.phase_changed.emit(str(LivePhase.LOGGED_OUT), "已退出登录")
+        self.auth_required.emit("请扫码登录")
+
+    # -------------------------------------------------------------- areas
+    def refresh_areas(self) -> None:
+        if self.account is None:
+            return
+        self._run(self.live.get_areas, self._on_areas)
+
+    def _on_areas(self, areas: object) -> None:
+        if isinstance(areas, list):
+            self.areas = [area for area in areas if isinstance(area, AreaGroup)]
+            self.areas_changed.emit(self.areas)
+
+    def select_area(self, option: object) -> None:
+        parent = getattr(option, "parent", "")
+        name = getattr(option, "name", "")
+        area_id = getattr(option, "area_id", None)
+        if not parent or not name or not isinstance(area_id, int):
+            return
+        self.settings.last_area_id = area_id
+        self.settings.last_area_name = [parent, name]
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    # --------------------------------------------------------------- live
+    def start_live(self, title: str, area_id: int | None) -> None:
+        if self.account is None:
+            self.error.emit("请先扫码登录。")
+            return
+        if not self.state.can_start() or self.state.phase is LivePhase.STARTING:
+            return
+        if area_id is None:
+            self.error.emit("请先选择直播分区。")
+            return
+        self._last_start_args = (title.strip(), area_id)
+        self.settings.last_title = title.strip()
+        self.settings.last_area_id = area_id
+        option = self.find_area(area_id)
+        if option is not None:
+            self.settings.last_area_name = [option.parent, option.name]
+        self.settings_store.save()
+        self.settings_changed.emit()
+        self.state.starting()
+        self.phase_changed.emit(str(LivePhase.STARTING), "正在获取推流码…")
+        self._run(
+            lambda: self._do_start_live(title.strip(), area_id),
+            self._on_started,
+            self._on_start_failed,
+            busy=True,
+        )
+
+    def _do_start_live(self, title: str, area_id: int) -> StartOutcome:
+        account = self.account
+        if account is None:
+            raise BiliError("登录状态已失效，请重新登录。")
+        warning = ""
+        if title:
+            try:
+                self.live.update_title(account.room_id, title, account.cookies.get("bili_jct", ""))
+            except BiliError as exc:
+                warning = f"标题更新失败：{exc}"
+        result = self.live.start_live(
+            room_id=account.room_id,
+            area_id=area_id,
+            csrf=account.cookies.get("bili_jct", ""),
+            uid=account.uid,
+        )
+        return StartOutcome(result=result, warning=warning)
+
+    def _on_started(self, outcome: object) -> None:
+        if not isinstance(outcome, StartOutcome):
+            self._on_start_failed("开播返回数据格式错误。")
+            return
+        if outcome.warning:
+            self.warning.emit(outcome.warning)
+        result = outcome.result
+        if result.face is not None:
+            self.state.start_failed()
+            self.phase_changed.emit(str(LivePhase.IDLE), "需要核验")
+            self.face_required.emit(result.face)
+            return
+        if result.credentials is None:
+            self._on_start_failed("B站未返回推流信息。")
+            return
+        self.state.live(result.credentials, obs_managed=False)
+        self.phase_changed.emit(str(LivePhase.LIVE), "B站已开播")
+        self.stream_ready.emit(result.credentials)
+        if self.settings.auto_connect_danmaku:
+            self.connect_danmaku()
+        if self.settings.auto_push:
+            self._start_obs_push(result.credentials)
+        else:
+            self.obs_status_changed.emit("自动推流已关闭，请手动复制推流信息")
+
+    def _on_start_failed(self, message: str) -> None:
+        self.state.start_failed()
+        self.phase_changed.emit(str(LivePhase.IDLE), "开播失败")
+        self.error.emit(message)
+
+    def retry_start_live(self) -> None:
+        if self._last_start_args is None:
+            return
+        title, area_id = self._last_start_args
+        self.start_live(title, area_id)
+
+    def _start_obs_push(self, credentials: StreamCredentials) -> None:
+        if self._obs_push_inflight:
+            return
+        self._obs_push_inflight = True
+        self.obs_status_changed.emit("正在启动 OBS 推流…")
+        self._run(
+            lambda: self.obs.start_stream(credentials.addr, credentials.code),
+            self._on_obs_started,
+            self._on_obs_start_failed,
+        )
+
+    def retry_obs_push(self) -> None:
+        if self.state.phase is not LivePhase.LIVE or self.state.credentials is None:
+            return
+        self._start_obs_push(self.state.credentials)
+
+    def _on_obs_started(self, snapshot: object) -> None:
+        self._obs_push_inflight = False
+        if isinstance(snapshot, ObsStreamSettings):
+            self._obs_snapshot = snapshot
+        self.state.obs_managed = True
+        self.state.phase = LivePhase.LIVE
+        self.obs_status_changed.emit("OBS 推流中")
+        self.phase_changed.emit(str(LivePhase.LIVE), "B站已开播 / OBS 推流中")
+        if self._stop_after_obs_push:
+            self._stop_after_obs_push = False
+            self.stop_live()
+
+    def _on_obs_start_failed(self, message: str) -> None:
+        self._obs_push_inflight = False
+        self.state.obs_managed = False
+        self.obs_status_changed.emit("OBS 未接管推流")
+        if self._stop_after_obs_push:
+            self._stop_after_obs_push = False
+            self.stop_live()
+            return
+        self.error.emit(f"B站已开播，但 OBS 推流失败：{message}")
+
+    def stop_live(self) -> None:
+        if not self.state.can_stop():
+            return
+        if self._obs_push_inflight:
+            # Do not race a StopStream against an in-flight StartStream. The
+            # stop is completed as soon as the OBS attempt resolves.
+            self._stop_after_obs_push = True
+            self.obs_status_changed.emit("正在启动 OBS，完成后将停止直播…")
+            return
+        self.state.stopping()
+        self.phase_changed.emit(str(LivePhase.STOPPING), "正在关闭直播间…")
+        self._run(self._do_stop_live, self._on_stopped, self._on_stop_failed, busy=True)
+
+    def _do_stop_live(self) -> list[str]:
+        account = self.account
+        if account is None:
+            raise BiliError("登录状态已失效，请重新登录。")
+        warnings: list[str] = []
+        self.live.stop_live(account.room_id, account.cookies.get("bili_jct", ""))
+        if self.state.obs_managed:
+            try:
+                self.obs.stop_stream()
+            except ObsError as exc:
+                warnings.append(f"B站已下播，但 OBS 停止推流失败：{exc}")
+        if self.settings.restore_obs_settings and self._obs_snapshot is not None:
+            try:
+                self.obs.restore_settings(self._obs_snapshot)
+            except ObsError as exc:
+                warnings.append(f"恢复 OBS 推流设置失败：{exc}")
+        return warnings
+
+    def _on_stopped(self, warnings: object) -> None:
+        self.state.idle_after_stop()
+        self._obs_snapshot = None
+        self._obs_push_inflight = False
+        self._stop_after_obs_push = False
+        self._obs_prompt_active = False
+        self.stream_ready.emit(None)
+        self.obs_status_changed.emit("OBS 未推流")
+        self.phase_changed.emit(str(LivePhase.IDLE), "直播已停止")
+        if isinstance(warnings, list):
+            for warning in warnings:
+                self.warning.emit(str(warning))
+
+    def _on_stop_failed(self, message: str) -> None:
+        self.state.phase = LivePhase.LIVE
+        self.phase_changed.emit(str(LivePhase.LIVE), "下播失败")
+        self.error.emit(f"关闭 B 站直播间失败：{message}")
+
+    def check_face_status(self) -> None:
+        if self.account is None or self._face_inflight:
+            return
+        self._face_inflight = True
+
+        def done(result: object) -> None:
+            self._face_inflight = False
+            self.face_verified.emit(bool(result))
+
+        def failed(message: str) -> None:
+            self._face_inflight = False
+            self.face_verified.emit(False)
+
+        self._run(
+            lambda: self.live.check_face_identified(
+                self.account.room_id,
+                self.account.cookies.get("bili_jct", ""),
+            ),
+            done,
+            failed,
+        )
+
+    def find_area(self, area_id: int):
+        for group in self.areas:
+            for option in group.options:
+                if option.area_id == area_id:
+                    return option
+        return None
+
+    # ---------------------------------------------------------------- OBS
+    def test_obs_connection(self, host: str, port: int, password: str) -> None:
+        def probe() -> ObsConnectionInfo:
+            service = ObsService(host, port, password)
+            try:
+                return service.test_connection()
+            finally:
+                service.close()
+
+        def done(result: object) -> None:
+            if isinstance(result, ObsConnectionInfo):
+                self.obs_test_result.emit(
+                    True,
+                    f"OBS {result.obs_version} / WebSocket {result.websocket_version}",
+                )
+            else:
+                self.obs_test_result.emit(False, "OBS 返回了无法识别的版本信息。")
+
+        self._run(probe, done, lambda message: self.obs_test_result.emit(False, message))
+
+    def save_obs_settings(self, host: str, port: int, password: str) -> None:
+        self.settings.obs_host = host.strip() or "127.0.0.1"
+        self.settings.obs_port = int(port)
+        self.settings_store.save()
+        secrets = self.secrets_store.load()
+        secrets.obs_password = password
+        self.secrets_store.save(secrets)
+        self._obs_password = password
+        self.obs.close()
+        self.obs = ObsService(self.settings.obs_host, self.settings.obs_port, password)
+        self.settings_changed.emit()
+        self.start_obs_listener()
+
+    def set_auto_push(self, enabled: bool) -> None:
+        self.settings.auto_push = bool(enabled)
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    def set_stop_policy(self, value: str) -> None:
+        from ..models import StopPolicy
+
+        try:
+            policy = StopPolicy(value)
+        except ValueError:
+            return
+        self.settings.stop_policy = policy
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    def set_restore_obs_settings(self, enabled: bool) -> None:
+        self.settings.restore_obs_settings = bool(enabled)
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    def start_obs_listener(self) -> None:
+        if self.account is None:
+            return
+        self.stop_obs_listener()
+        self.listener = ObsEventListener(
+            self.settings.obs_host,
+            self.settings.obs_port,
+            self._obs_password,
+            self,
+        )
+        self.listener.connection_changed.connect(self._on_obs_connection_changed)
+        self.listener.stream_state_changed.connect(self._on_obs_stream_state)
+        self.listener.start()
+
+    def stop_obs_listener(self) -> None:
+        if self.listener is not None:
+            self.listener.stop()
+            self.listener.deleteLater()
+            self.listener = None
+
+    def _on_obs_connection_changed(self, connected: bool, message: str) -> None:
+        self.obs_connection_changed.emit(connected, message)
+        if not connected:
+            self.obs_status_changed.emit("OBS 未连接")
+
+    def _on_obs_stream_state(self, active: bool, state: str) -> None:
+        if active:
+            self.obs_status_changed.emit("OBS 推流中")
+            return
+        if not obs_state_is_stopped(state):
+            return
+        if not self.state.should_handle_obs_stop():
+            return
+        policy = self.settings.stop_policy
+        if policy == "auto":
+            self.warning.emit("检测到 OBS 已停止推流，正在关闭 B 站直播间…")
+            self.stop_live()
+        elif policy == "ask":
+            if self._obs_prompt_active:
+                return
+            self._obs_prompt_active = True
+            self.obs_stopped_while_live.emit()
+        else:
+            self.warning.emit("检测到 OBS 已停止推流；B 站直播间保持开启。")
+
+    def obs_prompt_resolved(self) -> None:
+        self._obs_prompt_active = False
+
+    # -------------------------------------------------------------- close
+    def shutdown(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self.disconnect_danmaku()
+        self.stop_obs_listener()
+        with suppress(Exception):
+            self.obs.close()
+        with suppress(Exception):
+            self.client.close()
+        self.shutdown_ready.emit()

@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from PySide6.QtCore import QObject, QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from bili_obs.danmaku.models import DanmakuKind, DanmakuMessage  # noqa: E402
+from bili_obs.security.secrets_store import SecretsStore  # noqa: E402
+from bili_obs.session.controller import AppController  # noqa: E402
+from bili_obs.settings import SettingsStore  # noqa: E402
+from bili_obs.ui.overlay.window import OverlayWindow  # noqa: E402
+from bili_obs.ui.styles import APP_QSS  # noqa: E402
+
+
+class MockFeed(QObject):
+    def __init__(self, overlay: OverlayWindow) -> None:
+        super().__init__(overlay)
+        self.overlay = overlay
+        self.index = 0
+        self.messages = [
+            DanmakuMessage(DanmakuKind.DANMU, "小明", "主播晚上好！", "粉丝团", 12),
+            DanmakuMessage(DanmakuKind.DANMU, "路人甲", "这个操作太秀了", "", 0),
+            DanmakuMessage(DanmakuKind.GIFT, "小红", gift_name="辣条", gift_count=5, is_paid=False),
+            DanmakuMessage(
+                DanmakuKind.GIFT, "老板", gift_name="小心心", gift_count=10, is_paid=True
+            ),
+            DanmakuMessage(DanmakuKind.SUPER_CHAT, "金主", "点歌《夜曲》，谢谢主播！", price=30.0),
+            DanmakuMessage(
+                DanmakuKind.GUARD, "舰长A", gift_name="舰长", gift_count=1, guard_level=3
+            ),
+            DanmakuMessage(DanmakuKind.DANMU, "老观众", "又来看直播啦", "老粉", 25),
+        ]
+        self.timer = QTimer(self)
+        self.timer.setInterval(1600)
+        self.timer.timeout.connect(self.emit_next)
+
+    def start(self) -> None:
+        self.emit_next()
+        self.timer.start()
+
+    def emit_next(self) -> None:
+        self.overlay.append_message(self.messages[self.index % len(self.messages)])
+        self.index += 1
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("BiliOBSLive Mock")
+    app.setStyle("Fusion")
+    app.setStyleSheet(APP_QSS)
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="bili-obs-mock-"))
+    controller = AppController(
+        settings_store=SettingsStore(temp_dir / "settings.json"),
+        secrets_store=SecretsStore(temp_dir / "secrets.json"),
+    )
+    overlay = OverlayWindow(controller, mock_mode=True)
+    overlay.set_status("本地 Mock 演示")
+    overlay.set_connected(True)
+    overlay.show_overlay()
+    if "--locked" in sys.argv:
+        overlay.set_locked(True)
+
+    feed = MockFeed(overlay)
+    feed.start()
+    overlay.closed.connect(app.quit)
+    app.aboutToQuit.connect(overlay.shutdown)
+    app.aboutToQuit.connect(controller.shutdown)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

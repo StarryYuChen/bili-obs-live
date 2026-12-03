@@ -1,0 +1,49 @@
+BiliOBSLive - Third-Party Licenses
+==================================
+
+This product bundles or depends on the following open-source components.
+The versions below are the ones used for the current build. Full license
+texts are available from the upstream projects.
+
+PySide6 / Qt for Python (LGPL-3.0)
+  https://www.qt.io/qt-for-python
+  https://www.gnu.org/licenses/lgpl-3.0.html
+
+Qt 6 (LGPL-3.0 / GPL-3.0 / commercial)
+  https://www.qt.io/licensing/open-source-lgpl-obligations
+
+obsws-python (GPL-3.0)
+  https://github.com/aatikturk/obsws-python
+  https://www.gnu.org/licenses/gpl-3.0.html
+
+websockets (BSD-3-Clause)
+  https://github.com/python-websockets/websockets
+
+httpx (BSD-3-Clause)
+  https://github.com/encode/httpx
+
+Brotli (MIT)
+  https://github.com/google/brotli
+
+qrcode (BSD-3-Clause)
+  https://github.com/lincolnloop/python-qrcode
+
+Pillow (HPND)
+  https://python-pillow.org/
+
+certifi (MPL-2.0)
+  https://github.com/certifi/python-certifi
+
+PyInstaller bootloader (GPL-2.0 with a special exception)
+  https://pyinstaller.org/en/stable/license.html
+
+Python (PSF License)
+  https://docs.python.org/3/license.html
+
+Notes
+-----
+- BiliOBSLive's own source is not licensed by this file.
+- obsws-python is GPL-3.0. If you redistribute a build that includes it,
+  comply with GPL-3.0, including source availability and license notices.
+- This file is provided for attribution and compliance convenience and is not
+  legal advice.

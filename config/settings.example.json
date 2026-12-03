@@ -1,0 +1,21 @@
+{
+  "last_title": "",
+  "last_area_id": null,
+  "last_area_name": [],
+  "auto_push": true,
+  "obs_host": "127.0.0.1",
+  "obs_port": 4455,
+  "stop_policy": "ask",
+  "restore_obs_settings": false,
+  "auto_connect_danmaku": true,
+  "overlay_x": null,
+  "overlay_y": null,
+  "overlay_w": 520,
+  "overlay_h": 380,
+  "overlay_opacity": 78,
+  "overlay_font_size": 14,
+  "overlay_visible": false,
+  "overlay_locked": false,
+  "overlay_auto_show": true,
+  "overlay_hotkey_enabled": true
+}

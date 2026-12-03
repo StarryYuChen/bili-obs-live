@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="BiliOBSLive"
+      Manufacturer="BiliOBSLive"
+      Version="$(var.Version)"
+      UpgradeCode="F83EC578-98CB-43A0-8404-9C7C873B3261"
+      ProductCode="*"
+      Scope="perMachine">
+
+    <MajorUpgrade
+        DowngradeErrorMessage="已安装更新版本的 BiliOBSLive，请先卸载后再安装此版本。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.exe" SourceFile="$(var.ProjectRoot)\assets\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPCONTACT" Value="BiliOBSLive" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="BiliOBSLive" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.DistDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="LicenseFile" Directory="INSTALLFOLDER" Guid="63F570A9-9DCE-4E99-9327-7725C427D9B6">
+      <File
+          Id="ThirdPartyLicenses"
+          Source="$(var.ProjectRoot)\packaging\THIRD_PARTY_LICENSES.txt"
+          KeyPath="yes" />
+    </Component>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="106A0FD8-4A50-429A-A7ED-6E4EC3EF3725">
+        <Shortcut
+            Id="DesktopShortcut"
+            Name="BiliOBSLive"
+            Description="BiliOBSLive - B站直播与OBS联动工具"
+            Target="[INSTALLFOLDER]BiliOBSLive.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.exe" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\BiliOBSLive"
+            Name="DesktopShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuDir" Name="BiliOBSLive">
+        <Component Id="StartMenuShortcut" Guid="C34CB6E3-5BE9-4E79-BC33-7FAE9505F402">
+          <Shortcut
+              Id="StartMenuShortcut"
+              Name="BiliOBSLive"
+              Description="BiliOBSLive - B站直播与OBS联动工具"
+              Target="[INSTALLFOLDER]BiliOBSLive.exe"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="AppIcon.exe" />
+          <RemoveFolder Id="RemoveAppProgramMenuDir" On="uninstall" />
+          <RegistryValue
+              Root="HKCU"
+              Key="Software\BiliOBSLive"
+              Name="StartMenuShortcut"
+              Type="integer"
+              Value="1"
+              KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="BiliOBSLive" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

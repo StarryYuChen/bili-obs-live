@@ -1,0 +1,29 @@
+# Local personal data
+config/settings.json
+config/secrets.json
+config/*.tmp
+config/*.bak
+config/*.log
+logs/
+*.log
+
+# Build and environment
+.venv/
+build/
+dist/
+release/
+__pycache__/
+*.py[cod]
+
+# Research / local tools, never packaged
+refs/
+.tools/
+
+# Local UI smoke captures
+tools/*.png
+
+# Test caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/

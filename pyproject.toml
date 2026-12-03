@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bili-obs-live"
+version = "0.3.0"
+description = "A lightweight Windows desktop tool for starting Bilibili live streams through OBS."
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6==6.9.3",
+    "httpx==0.28.1",
+    "websockets==15.0.1",
+    "Brotli==1.2.0",
+    "qrcode[pil]==8.2",
+    "obsws-python==1.8.1",
+    "certifi>=2024.2",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["refs", ".venv", ".tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B", "SIM"]
+ignore = ["E501"]

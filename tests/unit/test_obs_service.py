@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import pytest
+
+from bili_obs.errors import ObsAlreadyStreamingError, ObsRequestError
+from bili_obs.obs.service import ObsService
+
+
+class FakeReqClient:
+    def __init__(self) -> None:
+        self.active = False
+        self.reconnecting = False
+        self.calls: list[object] = []
+        self.old_settings = {"server": "rtmp://old", "key": "old-key"}
+        self.service_type = "rtmp_custom"
+        self.fail_start = False
+        self.fail_stop = False
+
+    def send(self, param, data=None, raw=False):  # noqa: ANN001, ANN201
+        self.calls.append(("send", param))
+        if param == "GetVersion":
+            return {"obsVersion": "30.2.2", "obsWebSocketVersion": "5.5.2"}
+        if param == "GetStreamStatus":
+            return {"outputActive": self.active, "outputReconnecting": self.reconnecting}
+        if param == "GetStreamServiceSettings":
+            return {
+                "streamServiceType": self.service_type,
+                "streamServiceSettings": dict(self.old_settings),
+            }
+        raise AssertionError(param)
+
+    def set_stream_service_settings(self, service_type, settings):  # noqa: ANN001
+        self.calls.append(("set_settings", service_type, dict(settings)))
+        self.service_type = service_type
+        self.old_settings = dict(settings)
+
+    def start_stream(self) -> None:
+        self.calls.append(("start",))
+        if self.fail_start:
+            raise RuntimeError("start failed")
+        self.active = True
+
+    def stop_stream(self) -> None:
+        self.calls.append(("stop",))
+        if self.fail_stop:
+            raise RuntimeError("stop failed")
+        self.active = False
+
+    def disconnect(self) -> None:
+        self.calls.append(("disconnect",))
+
+
+def make_service(client: FakeReqClient) -> ObsService:
+    service = ObsService("127.0.0.1", 4455, "")
+    service._client = client  # type: ignore[assignment]
+    return service
+
+
+def test_start_stream_applies_settings_and_returns_snapshot() -> None:
+    client = FakeReqClient()
+    snapshot = make_service(client).start_stream("rtmp://bili/live", "?key=secret")
+    assert snapshot.service_type == "rtmp_custom"
+    assert snapshot.settings["server"] == "rtmp://old"
+    assert (
+        "set_settings",
+        "rtmp_custom",
+        {"server": "rtmp://bili/live", "key": "?key=secret"},
+    ) in client.calls
+    assert ("start",) in client.calls
+
+
+def test_start_stream_refuses_when_already_streaming() -> None:
+    client = FakeReqClient()
+    client.active = True
+    with pytest.raises(ObsAlreadyStreamingError):
+        make_service(client).start_stream("rtmp://bili/live", "key")
+    assert not any(call[0] == "set_settings" for call in client.calls)
+
+
+def test_start_stream_restores_settings_on_failure() -> None:
+    client = FakeReqClient()
+    client.fail_start = True
+    with pytest.raises(ObsRequestError):
+        make_service(client).start_stream("rtmp://bili/live", "key")
+    assert any(
+        call[0] == "set_settings" and call[2]["server"] == "rtmp://old" for call in client.calls
+    )
+
+
+def test_stop_stream() -> None:
+    client = FakeReqClient()
+    client.active = True
+    make_service(client).stop_stream()
+    assert client.active is False
+    assert ("stop",) in client.calls
+
+
+def test_connection_returns_versions() -> None:
+    info = make_service(FakeReqClient()).test_connection()
+    assert info.obs_version == "30.2.2"
+    assert info.websocket_version == "5.5.2"

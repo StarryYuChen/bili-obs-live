@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+from bili_obs.models import AppSettings
+
+
+def test_overlay_settings_defaults_and_clamps() -> None:
+    settings = AppSettings.from_dict(
+        {
+            "overlay_w": 10,
+            "overlay_h": 99999,
+            "overlay_opacity": 1,
+            "overlay_font_size": 99,
+            "overlay_x": 12.5,
+            "overlay_y": 30,
+        }
+    )
+    assert settings.overlay_w == 280
+    assert settings.overlay_h == 1500
+    assert settings.overlay_opacity == 30
+    assert settings.overlay_font_size == 28
+    assert settings.overlay_x is None
+    assert settings.overlay_y == 30
+    assert settings.overlay_auto_show is True
+    assert settings.overlay_hotkey_enabled is True
+
+
+def test_overlay_settings_round_trip() -> None:
+    original = AppSettings(
+        overlay_x=100,
+        overlay_y=200,
+        overlay_w=600,
+        overlay_h=400,
+        overlay_opacity=66,
+        overlay_font_size=18,
+        overlay_visible=True,
+        overlay_locked=True,
+        overlay_auto_show=False,
+        overlay_hotkey_enabled=False,
+        auto_connect_danmaku=False,
+    )
+    restored = AppSettings.from_dict(original.to_dict())
+    assert restored == original
