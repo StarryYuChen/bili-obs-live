@@ -48,6 +48,22 @@ def logs_dir() -> Path:
     return path
 
 
+def data_dir() -> Path:
+    path = data_root() / "data"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def reports_dir() -> Path:
+    path = data_root() / "reports"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def stats_db_path() -> Path:
+    return data_dir() / "stats.db"
+
+
 def assets_dir() -> Path:
     if is_frozen():
         bundle = getattr(sys, "_MEIPASS", None)

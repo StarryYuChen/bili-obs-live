@@ -5,6 +5,12 @@ config/*.tmp
 config/*.bak
 config/*.log
 logs/
+data/
+reports/
+*.db
+*.db-*
+*.wav
+!assets/achievement_unlock.wav
 *.log
 
 # Build and environment

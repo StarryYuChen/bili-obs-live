@@ -13,6 +13,7 @@ from bili_obs.models import (
 from bili_obs.security.secrets_store import SecretsStore
 from bili_obs.session.controller import AppController
 from bili_obs.settings import SettingsStore
+from bili_obs.stats import StatsStore
 from bili_obs.ui.main_window import MainWindow
 
 
@@ -20,6 +21,7 @@ def make_controller(tmp_path) -> AppController:
     return AppController(
         settings_store=SettingsStore(tmp_path / "settings.json"),
         secrets_store=SecretsStore(tmp_path / "secrets.json"),
+        stats_store=StatsStore(tmp_path / "stats.db"),
     )
 
 

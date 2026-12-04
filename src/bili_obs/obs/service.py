@@ -165,6 +165,47 @@ class ObsService:
             raise ObsRequestError("音源名称为空。")
         self._call("toggle_input_mute", input_name)
 
+    def get_source_filter_kinds(self) -> tuple[str, ...]:
+        raw = self._call("send", "GetSourceFilterKindList", raw=True)
+        values = raw.get("sourceFilterKinds") if isinstance(raw, dict) else None
+        if not isinstance(values, list):
+            values = raw.get("sourceFilterKindList") if isinstance(raw, dict) else None
+        if not isinstance(values, list):
+            return ()
+        return tuple(str(value) for value in values if isinstance(value, str))
+
+    def get_source_filter_list(self, source_name: str) -> list[dict[str, object]]:
+        raw = self._call("send", "GetSourceFilterList", {"sourceName": source_name}, raw=True)
+        filters = raw.get("filters") if isinstance(raw, dict) else None
+        return (
+            [dict(item) for item in filters if isinstance(item, dict)]
+            if isinstance(filters, list)
+            else []
+        )
+
+    def create_source_filter(
+        self,
+        source_name: str,
+        filter_name: str,
+        filter_kind: str,
+        settings: dict[str, object],
+    ) -> None:
+        self._call("create_source_filter", source_name, filter_name, filter_kind, settings)
+
+    def set_source_filter_settings(
+        self, source_name: str, filter_name: str, settings: dict[str, object]
+    ) -> None:
+        self._call("set_source_filter_settings", source_name, filter_name, settings)
+
+    def set_source_filter_enabled(self, source_name: str, filter_name: str, enabled: bool) -> None:
+        self._call("set_source_filter_enabled", source_name, filter_name, enabled)
+
+    def set_source_filter_index(self, source_name: str, filter_name: str, index: int) -> None:
+        self._call("set_source_filter_index", source_name, filter_name, max(0, index))
+
+    def remove_source_filter(self, source_name: str, filter_name: str) -> None:
+        self._call("remove_source_filter", source_name, filter_name)
+
     def get_stream_settings(self) -> ObsStreamSettings:
         raw = self._call("send", "GetStreamServiceSettings", raw=True)
         if not isinstance(raw, dict):

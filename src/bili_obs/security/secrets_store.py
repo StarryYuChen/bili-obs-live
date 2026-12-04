@@ -17,9 +17,10 @@ logger = logging.getLogger(__name__)
 class Secrets:
     account: Account | None = None
     obs_password: str = field(default="")
+    llm_api_key: str = field(default="", repr=False)
 
     def __repr__(self) -> str:
-        return f"Secrets(account={self.account!r}, obs_password=***)"
+        return f"Secrets(account={self.account!r}, obs_password=***, llm_api_key=***)"
 
 
 class SecretsStore:
@@ -60,8 +61,11 @@ class SecretsStore:
                 )
 
         password = raw.get("obs_password")
+        llm_api_key = raw.get("llm_api_key")
         result = Secrets(
-            account=account, obs_password=password if isinstance(password, str) else ""
+            account=account,
+            obs_password=password if isinstance(password, str) else "",
+            llm_api_key=llm_api_key if isinstance(llm_api_key, str) else "",
         )
         self._register(result)
         return result
@@ -83,6 +87,7 @@ class SecretsStore:
             "version": 1,
             "account": account_payload,
             "obs_password": secrets.obs_password,
+            "llm_api_key": secrets.llm_api_key,
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         temp = self.path.with_name(self.path.name + ".tmp")
@@ -97,3 +102,4 @@ class SecretsStore:
         if secrets.account is not None:
             redactor.add_many(secrets.account.cookies)
         redactor.add_secret(secrets.obs_password)
+        redactor.add_secret(secrets.llm_api_key)

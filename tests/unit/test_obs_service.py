@@ -25,6 +25,14 @@ class FakeReqClient:
             {"inputName": "摄像头", "inputKind": "dshow_input"},
         ]
         self.muted = {"麦克风": False, "桌面音频": True}
+        self.filter_kinds = [
+            "noise_suppress_filter_v2",
+            "noise_gate_filter",
+            "basic_eq_filter",
+            "compressor_filter",
+            "limiter_filter",
+        ]
+        self.filters = {}
 
     def send(self, param, data=None, raw=False):  # noqa: ANN001, ANN201
         self.calls.append(("send", param))
@@ -61,6 +69,10 @@ class FakeReqClient:
         if param == "GetInputMute":
             name = data["inputName"]
             return {"inputMuted": self.muted[name]}
+        if param == "GetSourceFilterKindList":
+            return {"sourceFilterKinds": list(self.filter_kinds)}
+        if param == "GetSourceFilterList":
+            return {"filters": [dict(item) for item in self.filters.values()]}
         raise AssertionError(param)
 
     def set_stream_service_settings(self, service_type, settings):  # noqa: ANN001
@@ -87,6 +99,29 @@ class FakeReqClient:
     def toggle_input_mute(self, input_name):  # noqa: ANN001
         self.calls.append(("toggle_mute", input_name))
         self.muted[input_name] = not self.muted[input_name]
+
+    def create_source_filter(self, source, name, kind, settings):  # noqa: ANN001
+        self.calls.append(("create_filter", name, kind))
+        self.filters[name] = {
+            "filterName": name,
+            "filterKind": kind,
+            "filterEnabled": True,
+            "filterSettings": dict(settings),
+        }
+
+    def set_source_filter_settings(self, source, name, settings):  # noqa: ANN001
+        self.calls.append(("filter_settings", name))
+        self.filters[name]["filterSettings"] = dict(settings)
+
+    def set_source_filter_enabled(self, source, name, enabled):  # noqa: ANN001
+        self.calls.append(("filter_enabled", name, enabled))
+
+    def set_source_filter_index(self, source, name, index):  # noqa: ANN001
+        self.calls.append(("filter_index", name, index))
+
+    def remove_source_filter(self, source, name):  # noqa: ANN001
+        self.calls.append(("remove_filter", name))
+        self.filters.pop(name, None)
 
     def disconnect(self) -> None:
         self.calls.append(("disconnect",))
@@ -166,3 +201,17 @@ def test_scene_and_mute_remote_calls() -> None:
     service.toggle_input_mute("麦克风")
     assert ("set_scene", "聊天") in client.calls
     assert ("toggle_mute", "麦克风") in client.calls
+
+
+def test_filter_kinds_list_and_crud() -> None:
+    client = FakeReqClient()
+    service = make_service(client)
+    assert "noise_gate_filter" in service.get_source_filter_kinds()
+    service.create_source_filter("麦克风", "[BiliOBS] 噪声门", "noise_gate_filter", {"x": 1})
+    service.set_source_filter_settings("麦克风", "[BiliOBS] 噪声门", {"x": 2})
+    service.set_source_filter_enabled("麦克风", "[BiliOBS] 噪声门", True)
+    service.set_source_filter_index("麦克风", "[BiliOBS] 噪声门", 0)
+    filters = service.get_source_filter_list("麦克风")
+    assert filters[0]["filterSettings"] == {"x": 2}
+    service.remove_source_filter("麦克风", "[BiliOBS] 噪声门")
+    assert service.get_source_filter_list("麦克风") == []

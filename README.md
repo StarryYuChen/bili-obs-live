@@ -31,6 +31,10 @@
 - 观众面板：实时高能人数、高能榜、最近进房（上限 50 条），45~60 秒低频刷新
 - OBS 健康度：2 秒轮询码率/FPS/丢帧/时长，仅在推流时启用
 - OBS 快捷遥控：场景切换、常用音源静音/取消静音
+- 本地直播复盘：SQLite 统计、双口径生涯总览、Markdown/HTML 报告、阶段导出
+- 21 个 Steam 风格成就：本地桌面弹窗 + OBS 透明 SSE 挂件 + 成就陈列墙
+- 15 秒麦克风声学体检：纯 numpy DSP、离线调音处方、A/B 试听、OBS 原生滤镜链
+- 可选 OpenAI 兼容 API 补充诊断（只发送小型声学 JSON，不上传音频）
 - 本地 Mock 弹幕演示
 - PyInstaller onedir 绿色版与 WiX v5 标准 `.msi`
 
@@ -41,7 +45,7 @@ PK 功能已明确取消，不包含任何 PK 事件解析、比分或模拟。
 > 截图占位：`docs/screenshots/main.png`、`docs/screenshots/overlay.png`、`docs/screenshots/settings.png`。
 > 后续替换为真实截图，不在仓库中提交包含个人信息或直播画面的图片。
 
-| 主控面板 | 观众 / 高能榜 | OBS 遥控 |
+| 主控面板 | 复盘与统计 | 成就 / 麦克风调音 |
 | --- | --- | --- |
 | 待补充 | 待补充 | 待补充 |
 
@@ -50,6 +54,7 @@ PK 功能已明确取消，不包含任何 PK 事件解析、比分或模拟。
 - Windows 10/11 x64
 - Python 3.11+（开发环境为 3.12.14）
 - OBS Studio 28+（自带 WebSocket 5.x）
+- `numpy` + `sounddevice`（声学体检；无 scipy/librosa/pydub）
 
 ## 本地运行
 
@@ -69,8 +74,9 @@ python -m venv .venv
 
 - 设置与凭证：`config/settings.json`、`config/secrets.json`
 - 日志：`logs/app.log`
+- 统计与复盘：`data/stats.db`、`reports/*.md|*.html`
 
-这些文件均被 `.gitignore` 忽略，**不要提交**。
+这些文件均被 `.gitignore` 忽略，**不要提交**。`*.db`、临时 `*.wav`、`data/`、`reports/` 也会被 `check_dist.py` 硬拦截。
 
 ## 安装版数据目录
 
@@ -79,6 +85,8 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 ```text
 %APPDATA%\BiliOBSLive\config
 %APPDATA%\BiliOBSLive\logs
+%APPDATA%\BiliOBSLive\data
+%APPDATA%\BiliOBSLive\reports
 ```
 
 首次运行时目录会自动创建。
@@ -149,6 +157,44 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 - 明确提示未登录、发送过快、被禁言、字数超限、屏蔽词等常见错误；
 - 日志不记录完整 Cookie、csrf 或弹幕内容。
 
+## 复盘与生涯统计
+
+- 使用内置 `sqlite3`，数据库位于 `data/stats.db`（安装版在 `%APPDATA%\BiliOBSLive\data`）；
+- 每 60 秒静默 checkpoint，异常退出后下次启动自动结算为「中断场次」；
+- 单场记录包含时长、标题、分区、最高高能、弹幕数、活跃 UID、Top 10 短语、礼物/SC、OBS 健康度均线；
+- 「复盘与统计」页支持「仅本程序记录 / 主播生涯总计」双口径、历史场次、常播分区、OBS 均线；
+- 停止直播后自动生成 Markdown + HTML 复盘到 `reports/`；
+- 支持历史场次右键标记测试局、删除、查看复盘；
+- 支持本月/今年/全部阶段 HTML 导出与历史基数设置；
+- 纯 PySide6 控件 + 自绘，不引入 matplotlib 或 QtCharts。
+
+## 成就系统
+
+- 21 个事件驱动成就，覆盖生涯里程碑、OBS 黑历史、互动下饭、作息彩蛋四个分类；
+- 隐藏成就在解锁前显示 `???`；
+- 解锁时屏幕右下角滑出鼠标穿透、不抢焦点的 4 秒卡片，并可播放内置轻量 WAV；
+- 可选本地 SSE 挂件服务：`127.0.0.1` 默认端口 `8765`，OBS 浏览器源地址为 `/overlay/achievement`；
+- 成就墙展示完成度、分类、等级、解锁时间与重复次数；
+- 服务仅本机绑定，不对外网开放。
+
+## 麦克风声学体检与 OBS 调音
+
+- 选择 Windows 麦克风与 OBS 音频输入源；
+- 15 秒引导：前 3 秒采集底噪，后 12 秒朗读胸腔音、正常语速、爆破音和齿音示范；
+- 录音只驻留内存，离开页面即释放，不创建 WAV 临时文件；
+- 纯 numpy FFT 指标：底噪、RMS、峰值、Crest、超低频、200–400Hz、2–5kHz、5–8kHz；
+- 4 种目标风格；默认 100% 离线规则引擎；
+- 可选 OpenAI 兼容 API：只发送小型声学 JSON + 风格，API Key 保存在 `secrets.json` 并加入脱敏；失败自动回退离线；
+- A/B 试听：原声 / 调音后，支持更暖↔更亮和压缩力度微调；
+- 一键写入 OBS 原生五级滤镜链：
+  1. `[BiliOBS] 降噪`（`noise_suppress_filter_v2`，安静环境用 `rnnoise`，底噪偏高用 `speex`）
+  2. `[BiliOBS] 噪声门`（`noise_gate_filter`，按实测底噪设阈值）
+  3. `[BiliOBS] 三段均衡`（`basic_eq_filter`，`low` / `mid` / `high`，旧版 OBS 不支持时跳过并提示）
+  4. `[BiliOBS] 压缩器`（`compressor_filter`）
+  5. `[BiliOBS] 限制器`（`limiter_filter`）
+- 首次写入前把目标音源原有 `[BiliOBS]` 滤镜快照保存到 `data/obs_filter_backups.json`；
+- 界面提供「移除/还原 BiliOBS 调音滤镜」，绝不删除用户其他滤镜。
+
 ## OBS 推流健康度与遥控
 
 仅使用 OBS WebSocket 5.x，不内嵌 FFmpeg/libobs：
@@ -197,7 +243,7 @@ build_msi.bat
 产物：
 
 ```text
-release\BiliOBSLive-0.4.0-x64.msi
+release\BiliOBSLive-0.5.0-x64.msi
 dist\BiliOBSLive\
 ```
 
@@ -221,7 +267,7 @@ MSI 安装目录为 `C:\Program Files\BiliOBSLive`，自动创建桌面/开始�
 .\.venv\Scripts\python.exe -m ruff format --check src main.py tests tools
 ```
 
-当前共 67 个测试，覆盖登录、签名、分区、开播/下播、OBS 状态机/健康度/场景/静音、WBI、zlib/Brotli、消息解析、弹幕发送、观众高能榜、悬浮窗、托盘设置、路径隔离和图标生成。
+当前共 88 个测试，覆盖登录、签名、开播/下播、OBS 状态机/健康度/场景/静音/滤镜、WBI、消息解析、弹幕发送、观众高能榜、统计库/复盘、成就引擎、SSE 推送、DSP/调音处方/滤镜备份还原、托盘设置、路径隔离和图标生成。
 
 ## 项目结构
 
@@ -234,7 +280,10 @@ src/bili_obs/
   ui/            主窗口、设置页、悬浮窗、弹窗
   security/      凭证包装、日志脱敏
   paths.py       开发态/安装态路径隔离
-assets/          logo 源图与 app.ico
+  stats/         SQLite 统计、复盘、HTML/Markdown 报告
+  achievements/  成就引擎、SSE 挂件服务
+  audio/         numpy DSP、录音、OBS 滤镜处方
+assets/          logo 源图、app.ico、成就音效
 packaging/       WiX 配置、版本信息、第三方许可证
 tools/           图标生成、Mock、打包扫描
 tests/           单元测试
@@ -242,8 +291,9 @@ tests/           单元测试
 
 ## 安全与隐私
 
-- `config/secrets.json`、`config/settings.json`、`logs/`、`refs/`、`.tools/`、`dist/`、`build/`、`release/`、`.venv/` 均在 `.gitignore` 中；
-- `secrets.json` 仅保存在本地，禁止提交；
+- `config/secrets.json`、`config/settings.json`、`logs/`、`data/`、`reports/`、`refs/`、`.tools/`、`dist/`、`build/`、`release/`、`.venv/` 均在 `.gitignore` 中；
+- `*.db`、`*.wav`（仅允许 `assets/achievement_unlock.wav`）会被打包隐私扫描拦截；
+- `secrets.json` 仅保存在本地，禁止提交；可选大模型 API Key 也只存此处并加入脱敏；
 - 推流密钥由本工具传给 OBS，本工具自身不落盘；
 - 日志、异常、stderr 会脱敏 Cookie、buvid3、弹幕 token、推流密钥和 OBS 密码；
 - Issue/PR 中请勿粘贴完整日志或配置，如必须提供请先手动打码。

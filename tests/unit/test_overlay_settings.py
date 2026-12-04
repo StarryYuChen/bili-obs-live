@@ -24,6 +24,9 @@ def test_overlay_settings_defaults_and_clamps() -> None:
     assert settings.overlay_hotkey_enabled is True
     assert settings.minimize_to_tray is True
     assert settings.overlay_show_entries is False
+    assert settings.achievement_overlay_enabled is True
+    assert settings.achievement_overlay_port == 8765
+    assert settings.mic_llm_enabled is False
 
 
 def test_overlay_settings_round_trip() -> None:
@@ -41,6 +44,14 @@ def test_overlay_settings_round_trip() -> None:
         auto_connect_danmaku=False,
         minimize_to_tray=False,
         overlay_show_entries=True,
+        achievement_sound_enabled=False,
+        achievement_overlay_enabled=False,
+        achievement_overlay_port=9876,
+        mic_llm_enabled=True,
+        mic_llm_base_url="https://example.test/v1",
+        mic_llm_model="test-model",
+        last_mic_device="麦克风",
+        last_obs_mic_source="麦克风源",
     )
     restored = AppSettings.from_dict(original.to_dict())
     assert restored == original

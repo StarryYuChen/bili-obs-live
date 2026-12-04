@@ -56,6 +56,7 @@ class SettingsPage(QWidget):
         root.addWidget(subtitle)
 
         root.addWidget(self._build_obs_card())
+        root.addWidget(self._build_ai_card())
         root.addWidget(self._build_policy_card())
         root.addWidget(self._build_window_card())
         root.addWidget(self._build_overlay_card())
@@ -159,6 +160,39 @@ class SettingsPage(QWidget):
         layout.addLayout(save_row)
         return card
 
+    def _build_ai_card(self) -> Card:
+        card = Card()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(10)
+        title = QLabel("AI 调音 API（可选）")
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+        self.ai_enabled_check = QCheckBox("启用 OpenAI 兼容 API 补充诊断")
+        layout.addWidget(self.ai_enabled_check)
+        form = QFormLayout()
+        self.ai_base_edit = QLineEdit()
+        self.ai_base_edit.setPlaceholderText("https://api.example.com/v1")
+        form.addRow("Base URL", self.ai_base_edit)
+        self.ai_model_edit = QLineEdit()
+        self.ai_model_edit.setPlaceholderText("model-name")
+        form.addRow("Model", self.ai_model_edit)
+        self.ai_key_edit = QLineEdit()
+        self.ai_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ai_key_edit.setPlaceholderText("API Key 仅保存到 secrets.json，留空不修改")
+        form.addRow("API Key", self.ai_key_edit)
+        layout.addLayout(form)
+        row = QHBoxLayout()
+        hint = QLabel("只发送几百字节的声学 JSON + 目标风格，绝不上传原始音频。")
+        hint.setObjectName("TinyMuted")
+        hint.setWordWrap(True)
+        row.addWidget(hint, 1)
+        save = make_button("保存 AI 设置", "Primary")
+        save.clicked.connect(self._save_ai)
+        row.addWidget(save)
+        layout.addLayout(row)
+        return card
+
     def _build_window_card(self) -> Card:
         card = Card()
         layout = QVBoxLayout(card)
@@ -260,6 +294,9 @@ class SettingsPage(QWidget):
         index = self.policy_combo.findData(str(settings.stop_policy))
         self.policy_combo.setCurrentIndex(max(0, index))
         self.restore_check.setChecked(settings.restore_obs_settings)
+        self.ai_enabled_check.setChecked(settings.mic_llm_enabled)
+        self.ai_base_edit.setText(settings.mic_llm_base_url)
+        self.ai_model_edit.setText(settings.mic_llm_model)
 
         self.opacity_slider.blockSignals(True)
         self.opacity_slider.setValue(settings.overlay_opacity)
@@ -326,6 +363,17 @@ class SettingsPage(QWidget):
         host = self.host_edit.text().strip() or "127.0.0.1"
         self.controller.save_obs_settings(host, self.port_spin.value(), self.password_edit.text())
         QMessageBox.information(self, "已保存", "OBS 设置已保存。")
+
+    def _save_ai(self) -> None:
+        key = self.ai_key_edit.text().strip() or self.controller.llm_api_key
+        self.controller.set_llm_config(
+            enabled=self.ai_enabled_check.isChecked(),
+            base_url=self.ai_base_edit.text(),
+            model=self.ai_model_edit.text(),
+            api_key=key,
+        )
+        self.ai_key_edit.clear()
+        QMessageBox.information(self, "已保存", "AI 调音设置已保存。")
 
     def _save_policy(self) -> None:
         self.controller.set_stop_policy(str(self.policy_combo.currentData()))

@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 set "ROOT=%CD%"
-set "VERSION=0.4.0"
+set "VERSION=0.5.0"
 set "PYTHON=%ROOT%\.venv\Scripts\python.exe"
 set "WIX="
 set "MSI=%ROOT%\release\BiliOBSLive-%VERSION%-x64.msi"

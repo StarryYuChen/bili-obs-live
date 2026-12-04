@@ -9,10 +9,13 @@ VERSION_FILE = os.path.join(ROOT, "packaging", "windows", "version_info.txt")
 
 datas = [
     (os.path.join(ASSETS, "app.ico"), "assets"),
+    (os.path.join(ASSETS, "achievement_unlock.wav"), "assets"),
 ]
 datas += collect_data_files("certifi")
+datas += collect_data_files("sounddevice")
 
 binaries = collect_dynamic_libs("brotli")
+binaries += collect_dynamic_libs("sounddevice")
 
 hiddenimports = [
     "bili_obs",
@@ -31,6 +34,11 @@ hiddenimports = [
     "obsws_python.events",
     "brotli",
     "certifi",
+    "numpy",
+    "sounddevice",
+    "_sounddevice_data",
+    "cffi",
+    "_cffi_backend",
 ]
 
 excludes = [

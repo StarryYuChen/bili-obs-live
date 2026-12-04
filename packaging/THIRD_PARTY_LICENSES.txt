@@ -34,6 +34,22 @@ Pillow (HPND)
 certifi (MPL-2.0)
   https://github.com/certifi/python-certifi
 
+NumPy (BSD-3-Clause)
+  https://numpy.org/
+  https://github.com/numpy/numpy/blob/main/LICENSE.txt
+
+sounddevice (MIT)
+  https://github.com/spatialaudio/python-sounddevice
+
+PortAudio (MIT)
+  https://www.portaudio.com/license.html
+
+cffi (MIT)
+  https://github.com/python-cffi/cffi
+
+pycparser (BSD-3-Clause)
+  https://github.com/eliben/pycparser
+
 PyInstaller bootloader (GPL-2.0 with a special exception)
   https://pyinstaller.org/en/stable/license.html
 

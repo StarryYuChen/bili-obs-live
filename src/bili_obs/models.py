@@ -32,6 +32,14 @@ class AppSettings:
     auto_connect_danmaku: bool = True
     minimize_to_tray: bool = True
     overlay_show_entries: bool = False
+    achievement_sound_enabled: bool = True
+    achievement_overlay_enabled: bool = True
+    achievement_overlay_port: int = 8765
+    mic_llm_enabled: bool = False
+    mic_llm_base_url: str = ""
+    mic_llm_model: str = ""
+    last_mic_device: str = ""
+    last_obs_mic_source: str = ""
     overlay_x: int | None = None
     overlay_y: int | None = None
     overlay_w: int = 520
@@ -104,6 +112,14 @@ class AppSettings:
             auto_connect_danmaku=flag("auto_connect_danmaku", True),
             minimize_to_tray=flag("minimize_to_tray", True),
             overlay_show_entries=flag("overlay_show_entries", False),
+            achievement_sound_enabled=flag("achievement_sound_enabled", True),
+            achievement_overlay_enabled=flag("achievement_overlay_enabled", True),
+            achievement_overlay_port=bounded_int("achievement_overlay_port", 8765, 1024, 65535),
+            mic_llm_enabled=flag("mic_llm_enabled", False),
+            mic_llm_base_url=text("mic_llm_base_url"),
+            mic_llm_model=text("mic_llm_model"),
+            last_mic_device=text("last_mic_device"),
+            last_obs_mic_source=text("last_obs_mic_source"),
             overlay_x=overlay_x,
             overlay_y=overlay_y,
             overlay_w=overlay_w,
@@ -129,6 +145,14 @@ class AppSettings:
             "auto_connect_danmaku": self.auto_connect_danmaku,
             "minimize_to_tray": self.minimize_to_tray,
             "overlay_show_entries": self.overlay_show_entries,
+            "achievement_sound_enabled": self.achievement_sound_enabled,
+            "achievement_overlay_enabled": self.achievement_overlay_enabled,
+            "achievement_overlay_port": self.achievement_overlay_port,
+            "mic_llm_enabled": self.mic_llm_enabled,
+            "mic_llm_base_url": self.mic_llm_base_url,
+            "mic_llm_model": self.mic_llm_model,
+            "last_mic_device": self.last_mic_device,
+            "last_obs_mic_source": self.last_obs_mic_source,
             "overlay_x": self.overlay_x,
             "overlay_y": self.overlay_y,
             "overlay_w": self.overlay_w,

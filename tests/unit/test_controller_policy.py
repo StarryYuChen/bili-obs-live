@@ -6,6 +6,7 @@ from bili_obs.models import Account, StopPolicy, StreamCredentials
 from bili_obs.security.secrets_store import SecretsStore
 from bili_obs.session.controller import AppController
 from bili_obs.settings import SettingsStore
+from bili_obs.stats import StatsStore
 
 
 def make_controller(tmp_path) -> AppController:
@@ -15,6 +16,7 @@ def make_controller(tmp_path) -> AppController:
     controller = AppController(
         settings_store=SettingsStore(tmp_path / "settings.json"),
         secrets_store=SecretsStore(tmp_path / "secrets.json"),
+        stats_store=StatsStore(tmp_path / "stats.db"),
     )
     controller.account = Account(
         uid="42",

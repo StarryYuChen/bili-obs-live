@@ -20,10 +20,14 @@ from PySide6.QtWidgets import (
 
 from ..models import LivePhase
 from ..session.controller import AppController
+from .achievements.popup import AchievementPopup
 from .overlay.window import OverlayWindow
+from .pages.achievements_page import AchievementPage
 from .pages.live_page import LivePage
+from .pages.mic_page import MicTuningPage
 from .pages.obs_page import ObsPage
 from .pages.settings_page import SettingsPage
+from .pages.stats_page import StatsPage
 from .pages.viewer_page import ViewerPage
 
 
@@ -58,12 +62,21 @@ class MainWindow(QMainWindow):
         self.live_page = LivePage(controller)
         self.viewer_page = ViewerPage(controller)
         self.obs_page = ObsPage(controller)
+        self.stats_page = StatsPage(controller)
+        self.achievements_page = AchievementPage(controller)
+        self.mic_page = MicTuningPage(controller)
         self.settings_page = SettingsPage(controller, self.overlay)
         self.stack.addWidget(self.live_page)
         self.stack.addWidget(self.viewer_page)
         self.stack.addWidget(self.obs_page)
+        self.stack.addWidget(self.stats_page)
+        self.stack.addWidget(self.achievements_page)
+        self.stack.addWidget(self.mic_page)
         self.stack.addWidget(self.settings_page)
         layout.addWidget(self.stack, 1)
+        self.achievement_popup = AchievementPopup()
+        controller.achievement_unlocked.connect(self._on_achievement)
+        self.overlay.locked_changed.connect(lambda _locked: controller.note_overlay_lock_toggle())
 
         self.statusBar().showMessage("准备就绪")
 
@@ -98,7 +111,9 @@ class MainWindow(QMainWindow):
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
-        for index, text in enumerate(("直播控制", "观众", "OBS 遥控", "设置")):
+        for index, text in enumerate(
+            ("直播控制", "观众", "OBS 遥控", "复盘统计", "成就", "麦克风调音", "设置")
+        ):
             button = QPushButton(text)
             button.setObjectName("SidebarButton")
             button.setCheckable(True)
@@ -120,7 +135,7 @@ class MainWindow(QMainWindow):
         self.account_indicator.setStyleSheet("color: #9ca3af;")
         layout.addWidget(self.account_indicator)
 
-        version = QLabel("v0.4.0")
+        version = QLabel("v0.5.0")
         version.setObjectName("BrandSub")
         layout.addWidget(version)
 
@@ -261,6 +276,16 @@ class MainWindow(QMainWindow):
         self._force_exit = True
         self.close()
 
+    def _on_achievement(self, definition: object, count: int) -> None:
+        from ..achievements.definitions import AchievementDef
+
+        if isinstance(definition, AchievementDef):
+            self.achievement_popup.show_achievement(
+                definition,
+                count,
+                sound_enabled=self.controller.settings.achievement_sound_enabled,
+            )
+
     def _on_account_indicator(self, account: object) -> None:
         if account is None:
             self.account_indicator.setText("○ 未登录")
@@ -317,6 +342,8 @@ class MainWindow(QMainWindow):
             self.tray_icon.hide()
             self.tray_icon.setContextMenu(None)
             self.tray_icon = None
+        self.achievement_popup.shutdown()
+        self.mic_page.shutdown()
         self.overlay.shutdown()
         self.controller.shutdown()
 

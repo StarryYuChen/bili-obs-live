@@ -15,14 +15,18 @@ def test_secrets_store_round_trip_and_atomic_write(tmp_path) -> None:
         room_id="100",
         cookies={"SESSDATA": "secret-sessdata", "bili_jct": "secret-csrf"},
     )
-    secrets = Secrets(account=account, obs_password="obs-secret")
+    secrets = Secrets(
+        account=account, obs_password="obs-secret", llm_api_key="sk-test-key-not-real"
+    )
     assert "obs-secret" not in repr(secrets)
+    assert "sk-test-key-not-real" not in repr(secrets)
     store.save(secrets)
     loaded = store.load()
     assert loaded.account is not None
     assert loaded.account.uid == "42"
     assert loaded.account.cookies["SESSDATA"] == "secret-sessdata"
     assert loaded.obs_password == "obs-secret"
+    assert loaded.llm_api_key == "sk-test-key-not-real"
     assert not path.with_name("secrets.json.tmp").exists()
 
     payload = json.loads(path.read_text(encoding="utf-8"))

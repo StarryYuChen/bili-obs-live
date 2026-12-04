@@ -4,10 +4,22 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 
+from ..achievements.definitions import ACHIEVEMENT_BY_KEY, AchievementDef
+from ..achievements.engine import AchievementEngine
+from ..achievements.server import AchievementOverlayServer
+from ..audio.dsp import AcousticReport, Prescription
+from ..audio.filters import (
+    BACKUP_FILENAME,
+    ApplyResult,
+    apply_prescription,
+    restore_prescription,
+)
+from ..audio.llm import suggest_with_llm
 from ..bilibili.auth import AuthService
 from ..bilibili.client import BiliClient
 from ..bilibili.live import LiveService
@@ -24,6 +36,7 @@ from ..models import (
     AreaGroup,
     LivePhase,
     ObsConnectionInfo,
+    ObsInputState,
     ObsSceneState,
     ObsStats,
     ObsStreamSettings,
@@ -34,9 +47,18 @@ from ..models import (
 from ..obs.health import compute_health
 from ..obs.listener import ObsEventListener, obs_state_is_stopped
 from ..obs.service import ObsService
+from ..paths import data_dir, reports_dir, stats_db_path
 from ..security.redaction import redactor
 from ..security.secrets_store import SecretsStore
 from ..settings import SettingsStore
+from ..stats import (
+    CareerBaseline,
+    CareerSummary,
+    LiveSessionTracker,
+    SessionRecord,
+    StatsStore,
+)
+from ..stats.reports import write_career_report, write_session_reports
 from ..workers import FunctionTask
 from .state import SessionState
 
@@ -74,6 +96,12 @@ class AppController(QObject):
     obs_current_scene_changed = Signal(str)
     obs_input_mute_changed = Signal(str, bool)
     obs_control_status = Signal(str)
+    stats_changed = Signal()
+    session_report_ready = Signal(object)
+    achievement_unlocked = Signal(object, int)
+    achievement_overlay_status = Signal(bool, str)
+    mic_apply_finished = Signal(bool, str)
+    mic_llm_finished = Signal(object, str)
     settings_changed = Signal()
     shutdown_ready = Signal()
 
@@ -84,11 +112,15 @@ class AppController(QObject):
         settings_store: SettingsStore | None = None,
         secrets_store: SecretsStore | None = None,
         client: BiliClient | None = None,
+        stats_store: StatsStore | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings_store = settings_store or SettingsStore()
         self.secrets_store = secrets_store or SecretsStore()
         secrets = self.secrets_store.load()
+        self.stats_store = stats_store or StatsStore(stats_db_path())
+        self.achievements = AchievementEngine(self.stats_store, self)
+        self.achievements.unlocked.connect(self._on_achievement_unlocked)
         self.account: Account | None = None
         self.areas: list[AreaGroup] = []
         self.state = SessionState()
@@ -113,12 +145,14 @@ class AppController(QObject):
         self._rank_timer.setInterval(50_000)
         self._rank_timer.timeout.connect(lambda: self.refresh_online_rank(auto=True))
         self.danmaku.connected_changed.connect(self._on_danmaku_connected)
+        self.obs_inputs_changed.connect(self._on_obs_inputs_snapshot)
         self.obs = ObsService(
             self.settings.obs_host,
             self.settings.obs_port,
             secrets.obs_password,
         )
         self._obs_password = secrets.obs_password
+        self._llm_api_key = secrets.llm_api_key
         self.listener: ObsEventListener | None = None
         self._tasks: set[FunctionTask] = set()
         self._busy_count = 0
@@ -140,6 +174,27 @@ class AppController(QObject):
         self._obs_health_timer.timeout.connect(self._poll_obs_health)
         self._obs_control_inflight = False
         self._shutting_down = False
+        self._tracker: LiveSessionTracker | None = None
+        self._stats_session_id: int | None = None
+        self._silent_30min = False
+        self._last_question_alert = 0.0
+        self._last_lock_alert = 0.0
+        self._drop_alerted = False
+        self._lock_toggle_times: list[float] = []
+        self._mic_mute_timer = QTimer(self)
+        self._mic_mute_timer.setSingleShot(True)
+        self._mic_mute_timer.setInterval(300_000)
+        self._mic_mute_timer.timeout.connect(self._on_mic_muted_long_enough)
+        self._obs_audio_inputs: tuple[ObsInputState, ...] = ()
+        self._stats_checkpoint_timer = QTimer(self)
+        self._stats_checkpoint_timer.setInterval(60_000)
+        self._stats_checkpoint_timer.timeout.connect(self._checkpoint_stats)
+        self._silent_timer = QTimer(self)
+        self._silent_timer.setInterval(60_000)
+        self._silent_timer.timeout.connect(self._check_silent_session)
+        self._achievement_server: AchievementOverlayServer | None = None
+        self._last_report_path: Any = None
+        self.stats_store.recover_unfinished()
 
     @property
     def settings(self):  # type: ignore[no-untyped-def]
@@ -158,6 +213,7 @@ class AppController(QObject):
         return self._obs_password
 
     def initialize(self) -> None:
+        self.start_achievement_server()
         self._run(self.auth.restore_session, self._on_restored, self._on_restore_failed)
 
     def _on_restored(self, result: tuple[Account | None, str]) -> None:
@@ -314,6 +370,13 @@ class AppController(QObject):
     def _on_danmaku_message(self, message: object) -> None:
         if message is None:
             return
+        if self._tracker is not None and hasattr(message, "kind"):
+            self._tracker.on_message(message)  # type: ignore[arg-type]
+            if getattr(message, "kind", None) is DanmakuKind.DANMU:
+                now = time.time()
+                if self._tracker.question_burst() and now - self._last_question_alert > 10:
+                    self._last_question_alert = now
+                    self.achievements.on_question_burst()
         if getattr(message, "kind", None) is DanmakuKind.INTERACT:
             self.viewer_enter.emit(message)
             if self.settings.overlay_show_entries:
@@ -323,6 +386,8 @@ class AppController(QObject):
 
     def _on_online_count(self, count: int) -> None:
         self._viewer_count = max(0, int(count))
+        if self._tracker is not None:
+            self._tracker.on_viewer_count(self._viewer_count)
         self.viewer_count_changed.emit(self._viewer_count)
 
     def _on_online_rank(self, entries: object) -> None:
@@ -401,6 +466,9 @@ class AppController(QObject):
 
         def done(_result: object) -> None:
             self._danmaku_send_inflight = False
+            if self._tracker is not None:
+                self._tracker.on_self_danmaku()
+                self.achievements.on_self_danmaku(self._tracker.self_danmaku_count)
             self.danmaku_send_result.emit(True, "弹幕已发送")
 
         def failed(message: str) -> None:
@@ -548,6 +616,7 @@ class AppController(QObject):
             self._on_start_failed("B站未返回推流信息。")
             return
         self.state.live(result.credentials, obs_managed=False)
+        self._begin_stats_session()
         self.phase_changed.emit(str(LivePhase.LIVE), "B站已开播")
         self.stream_ready.emit(result.credentials)
         self._update_rank_timer()
@@ -644,6 +713,7 @@ class AppController(QObject):
         self._obs_push_inflight = False
         self._stop_after_obs_push = False
         self._obs_prompt_active = False
+        self._finish_stats_session()
         self.stream_ready.emit(None)
         self.obs_status_changed.emit("OBS 未推流")
         self.phase_changed.emit(str(LivePhase.IDLE), "直播已停止")
@@ -656,6 +726,278 @@ class AppController(QObject):
         self.state.phase = LivePhase.LIVE
         self.phase_changed.emit(str(LivePhase.LIVE), "下播失败")
         self.error.emit(f"关闭 B 站直播间失败：{message}")
+
+    # ------------------------------------------------------------- statistics
+    def _begin_stats_session(self) -> None:
+        if self._tracker is not None:
+            return
+        prior = self.stats_store.list_sessions(limit=1)
+        started = time.time()
+        self.achievements.on_session_started(started, prior[0].started_at if prior else None)
+        title = self.settings.last_title or "未命名直播"
+        area = " / ".join(self.settings.last_area_name)
+        try:
+            self._stats_session_id = self.stats_store.begin_session(title, area, started)
+        except Exception:
+            logger.exception("创建统计场次失败")
+            self._stats_session_id = None
+            return
+        self._tracker = LiveSessionTracker(started_at=started, title=title, area_name=area)
+        self._silent_30min = False
+        self._drop_alerted = False
+        self._stats_checkpoint_timer.start()
+        self._silent_timer.start()
+        self.stats_changed.emit()
+
+    def _checkpoint_stats(self) -> None:
+        if self._tracker is None or self._stats_session_id is None:
+            return
+        try:
+            self.stats_store.checkpoint(self._stats_session_id, self._tracker.snapshot())
+        except Exception:
+            logger.exception("统计 checkpoint 写入失败")
+
+    def _check_silent_session(self) -> None:
+        if self._tracker is None:
+            return
+        last = self._tracker.last_message_at or self._tracker.started_at
+        if time.time() - last >= 1800:
+            self._silent_30min = True
+
+    def _finish_stats_session(self) -> None:
+        if self._tracker is None or self._stats_session_id is None:
+            return
+        tracker = self._tracker
+        session_id = self._stats_session_id
+        self._tracker = None
+        self._stats_session_id = None
+        self._stats_checkpoint_timer.stop()
+        self._silent_timer.stop()
+        self._mic_mute_timer.stop()
+        try:
+            record = self.stats_store.finish_session(session_id, tracker.snapshot())
+            summary = self.stats_store.career(include_baseline=True)
+            self.achievements.on_session_finished(
+                record,
+                summary,
+                self_danmaku_count=tracker.self_danmaku_count,
+                haha_count=tracker.haha_count,
+                silent_30min=self._silent_30min,
+            )
+            markdown, html = write_session_reports(record, reports_dir())
+            self._last_report_path = html
+            self.session_report_ready.emit(html)
+            logger.info("直播复盘已生成：%s / %s", markdown.name, html.name)
+            self.stats_changed.emit()
+        except Exception as exc:
+            logger.exception("直播复盘结算失败")
+            self.warning.emit(f"直播复盘生成失败：{exc}")
+        finally:
+            self._silent_30min = False
+
+    def set_session_test(self, session_id: int, is_test: bool) -> None:
+        self.stats_store.set_test(session_id, is_test)
+        self.stats_changed.emit()
+
+    def delete_session(self, session_id: int) -> None:
+        if session_id == self._stats_session_id:
+            self.error.emit("当前直播场次不能删除。")
+            return
+        self.stats_store.delete_session(session_id)
+        self.stats_changed.emit()
+
+    def report_for_session(self, session_id: int) -> Any:
+        record = self.stats_store.get_session(session_id)
+        if record is None:
+            return None
+        markdown, html = write_session_reports(record, reports_dir())
+        self._last_report_path = html
+        return html
+
+    def export_career_report(self, period: str, *, include_baseline: bool) -> Any:
+        start = self.stats_store.period_start(period)
+        summary = self.stats_store.career(include_baseline=include_baseline, start_ts=start)
+        sessions = [
+            row
+            for row in self.stats_store.list_sessions(limit=100_000, include_tests=False)
+            if start is None or row.started_at >= start
+        ]
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = reports_dir() / f"career-{period}-{stamp}.html"
+        write_career_report(summary, sessions, path, title=f"主播生涯总结 · {period}")
+        self._last_report_path = path
+        return path
+
+    def save_career_baseline(self, baseline: CareerBaseline) -> None:
+        self.stats_store.save_baseline(baseline)
+        self.stats_changed.emit()
+
+    def career_summary(self, *, include_baseline: bool) -> CareerSummary:
+        return self.stats_store.career(include_baseline=include_baseline)
+
+    def session_records(self, limit: int = 500) -> list[SessionRecord]:
+        return self.stats_store.list_sessions(limit=limit)
+
+    # ------------------------------------------------------------ achievements
+    def _on_achievement_unlocked(self, definition: object, count: int) -> None:
+        if not isinstance(definition, AchievementDef):
+            return
+        if self._achievement_server is not None and self._achievement_server.running:
+            self._achievement_server.publish(definition, count)
+        self.achievement_unlocked.emit(definition, count)
+
+    def start_achievement_server(self) -> None:
+        if not self.settings.achievement_overlay_enabled:
+            return
+        if self._achievement_server is not None and self._achievement_server.running:
+            return
+        server = AchievementOverlayServer(self.settings.achievement_overlay_port)
+        if server.start():
+            self._achievement_server = server
+            self.achievement_overlay_status.emit(True, server.url)
+        else:
+            self.achievement_overlay_status.emit(False, server.last_error or "端口被占用")
+
+    def stop_achievement_server(self) -> None:
+        if self._achievement_server is not None:
+            self._achievement_server.stop()
+            self._achievement_server = None
+        self.achievement_overlay_status.emit(False, "已关闭")
+
+    def set_achievement_sound(self, enabled: bool) -> None:
+        self.settings.achievement_sound_enabled = bool(enabled)
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    def set_achievement_overlay_enabled(self, enabled: bool) -> None:
+        self.settings.achievement_overlay_enabled = bool(enabled)
+        self.settings_store.save()
+        if enabled:
+            self.start_achievement_server()
+        else:
+            self.stop_achievement_server()
+
+    def set_achievement_overlay_port(self, port: int) -> None:
+        port = max(1024, min(65535, int(port)))
+        if port == self.settings.achievement_overlay_port:
+            return
+        self.settings.achievement_overlay_port = port
+        self.settings_store.save()
+        self.stop_achievement_server()
+        if self.settings.achievement_overlay_enabled:
+            self.start_achievement_server()
+
+    def send_test_achievement(self) -> None:
+        definition = ACHIEVEMENT_BY_KEY["first_live"]
+        if self._achievement_server is not None and self._achievement_server.running:
+            self._achievement_server.publish(definition, 1)
+        self.achievement_unlocked.emit(definition, 1)
+
+    @property
+    def achievement_overlay_url(self) -> str:
+        port = self.settings.achievement_overlay_port
+        return f"http://127.0.0.1:{port}/overlay/achievement"
+
+    @property
+    def obs_audio_inputs(self) -> tuple[ObsInputState, ...]:
+        return self._obs_audio_inputs
+
+    def set_mic_selection(self, device_name: str, source_name: str) -> None:
+        self.settings.last_mic_device = device_name
+        self.settings.last_obs_mic_source = source_name
+        self.settings_store.save()
+        self.settings_changed.emit()
+
+    def request_llm_prescription(self, report: AcousticReport, base: Prescription) -> None:
+        if not self.settings.mic_llm_enabled:
+            self.mic_llm_finished.emit(None, "离线规则引擎")
+            return
+        key = self.llm_api_key
+        if not key:
+            self.mic_llm_finished.emit(None, "未配置 API Key，使用离线规则")
+            return
+        self._run(
+            lambda: suggest_with_llm(
+                report,
+                base,
+                base_url=self.settings.mic_llm_base_url,
+                model=self.settings.mic_llm_model,
+                api_key=key,
+            ),
+            lambda result: self.mic_llm_finished.emit(result, "大模型优化完成"),
+            lambda message: self.mic_llm_finished.emit(
+                None, f"大模型不可用，已回退离线规则：{message}"
+            ),
+        )
+
+    def set_llm_config(self, *, enabled: bool, base_url: str, model: str, api_key: str) -> None:
+        self.settings.mic_llm_enabled = bool(enabled)
+        self.settings.mic_llm_base_url = base_url.strip()
+        self.settings.mic_llm_model = model.strip()
+        self.settings_store.save()
+        secrets = self.secrets_store.load()
+        secrets.llm_api_key = api_key.strip()
+        self.secrets_store.save(secrets)
+        self._llm_api_key = secrets.llm_api_key
+        self.settings_changed.emit()
+
+    @property
+    def llm_api_key(self) -> str:
+        return self._llm_api_key
+
+    def note_overlay_lock_toggle(self) -> None:
+        now = time.time()
+        self._lock_toggle_times = [value for value in self._lock_toggle_times if now - value <= 30]
+        self._lock_toggle_times.append(now)
+        if len(self._lock_toggle_times) > 5 and now - self._last_lock_alert > 30:
+            self._last_lock_alert = now
+            self.achievements.on_lock_toggles(len(self._lock_toggle_times))
+
+    def apply_mic_prescription(self, source_name: str, prescription: Prescription) -> None:
+        if not self._obs_connected:
+            self.mic_apply_finished.emit(False, "OBS 未连接")
+            return
+        self.mic_apply_finished.emit(True, "正在写入 OBS 原生滤镜链…")
+        self._run(
+            lambda: apply_prescription(
+                self.obs,
+                source_name,
+                prescription,
+                backup_path=data_dir() / BACKUP_FILENAME,
+            ),
+            self._on_mic_filters_applied,
+            lambda message: self.mic_apply_finished.emit(False, message),
+        )
+
+    def restore_mic_filters(self, source_name: str) -> None:
+        if not self._obs_connected:
+            self.mic_apply_finished.emit(False, "OBS 未连接")
+            return
+        if not source_name:
+            self.mic_apply_finished.emit(False, "请选择 OBS 麦克风源")
+            return
+        self.mic_apply_finished.emit(True, "正在还原 BiliOBS 调音滤镜…")
+        self._run(
+            lambda: restore_prescription(
+                self.obs,
+                source_name,
+                data_dir() / BACKUP_FILENAME,
+            ),
+            lambda result: self._on_mic_filters_applied(result, "已还原/移除 BiliOBS 调音滤镜"),
+            lambda message: self.mic_apply_finished.emit(False, message),
+        )
+
+    def _on_mic_filters_applied(self, result: object, context: str = "") -> None:
+        if isinstance(result, ApplyResult):
+            detail = "、".join(result.applied) if result.applied else "未写入任何滤镜"
+            warning = "；".join(result.warnings)
+            message = f"{detail}{('；' + warning) if warning else ''}"
+            if context:
+                message = f"{context}：{message}"
+            self.mic_apply_finished.emit(not bool(result.warnings), message)
+            self.refresh_obs_controls()
+        else:
+            self.mic_apply_finished.emit(False, "OBS 返回格式异常")
 
     def check_face_status(self) -> None:
         if self.account is None or self._face_inflight:
@@ -753,7 +1095,7 @@ class AppController(QObject):
         self.listener.connection_changed.connect(self._on_obs_connection_changed)
         self.listener.stream_state_changed.connect(self._on_obs_stream_state)
         self.listener.current_scene_changed.connect(self.obs_current_scene_changed)
-        self.listener.input_mute_changed.connect(self.obs_input_mute_changed)
+        self.listener.input_mute_changed.connect(self._on_input_mute_changed)
         self.listener.start()
 
     def stop_obs_listener(self) -> None:
@@ -765,6 +1107,48 @@ class AppController(QObject):
             self.listener.deleteLater()
             self.listener = None
 
+    def _on_obs_inputs_snapshot(self, value: object) -> None:
+        if isinstance(value, tuple):
+            self._obs_audio_inputs = value
+            if self._obs_streaming and self._tracker is not None and self._mic_is_muted():
+                self._mic_mute_timer.start()
+
+    def _on_input_mute_changed(self, input_name: str, muted: bool) -> None:
+        self._obs_audio_inputs = tuple(
+            ObsInputState(name=item.name, kind=item.kind, muted=muted)
+            if item.name == input_name
+            else item
+            for item in self._obs_audio_inputs
+        )
+        self.obs_input_mute_changed.emit(input_name, muted)
+        if not muted:
+            self._mic_mute_timer.stop()
+            return
+        if not self._obs_streaming or self._tracker is None:
+            return
+        target = self.settings.last_obs_mic_source
+        matched = input_name == target if target else self._looks_like_microphone(input_name)
+        if matched:
+            self._mic_mute_timer.start()
+
+    def _on_mic_muted_long_enough(self) -> None:
+        if self._obs_streaming and self._tracker is not None:
+            self.achievements.on_mic_muted()
+
+    @staticmethod
+    def _looks_like_microphone(name: str) -> bool:
+        lowered = name.lower()
+        return any(token in lowered for token in ("麦克风", "话筒", "mic", "microphone"))
+
+    def _mic_is_muted(self) -> bool:
+        target = self.settings.last_obs_mic_source
+        for item in self._obs_audio_inputs:
+            if target and item.name == target:
+                return item.muted
+            if not target and self._looks_like_microphone(item.name):
+                return item.muted
+        return False
+
     def _on_obs_connection_changed(self, connected: bool, message: str) -> None:
         self._obs_connected = connected
         self.obs_connection_changed.emit(connected, message)
@@ -774,6 +1158,7 @@ class AppController(QObject):
         else:
             self._obs_streaming = False
             self._stop_obs_health()
+            self._mic_mute_timer.stop()
             self.obs_health_changed.emit(None)
             self.obs_scene_state_changed.emit(ObsSceneState(current="", scenes=()))
             self.obs_inputs_changed.emit(())
@@ -844,6 +1229,21 @@ class AppController(QObject):
         )
         self._obs_last_bytes = status.output_bytes
         self._obs_last_time = now
+        if self._tracker is not None:
+            self._tracker.on_health(
+                health.bitrate_kbps,
+                health.fps,
+                health.dropped_frames,
+                health.drop_rate,
+            )
+            self.achievements.on_health(
+                health.duration_seconds,
+                health.dropped_frames,
+                health.drop_rate,
+            )
+            if health.drop_rate > 10.0 and not self._drop_alerted:
+                self._drop_alerted = True
+                self.achievements.unlock("drop_10")
         self.obs_health_changed.emit(health)
 
     def _on_obs_health_failed(self, message: str) -> None:
@@ -899,8 +1299,11 @@ class AppController(QObject):
         self._obs_streaming = active
         if active:
             self._start_obs_health()
+            if self._tracker is not None and self._mic_is_muted():
+                self._mic_mute_timer.start()
             self.obs_status_changed.emit("OBS 推流中")
             return
+        self._mic_mute_timer.stop()
         self._stop_obs_health()
         if not obs_state_is_stopped(state):
             return
@@ -925,9 +1328,14 @@ class AppController(QObject):
     def shutdown(self) -> None:
         if self._shutting_down:
             return
+        self._finish_stats_session()
         self._shutting_down = True
         self._rank_timer.stop()
+        self._stats_checkpoint_timer.stop()
+        self._silent_timer.stop()
+        self._mic_mute_timer.stop()
         self._stop_obs_health()
+        self.stop_achievement_server()
         self.disconnect_danmaku()
         self.stop_obs_listener()
         with suppress(Exception):

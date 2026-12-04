@@ -69,6 +69,9 @@ def _danmu(command: dict[str, Any]) -> DanmakuMessage | None:
     guard_level = 0
     if len(info) > 3 and isinstance(info[3], list) and len(info[3]) > 10:
         guard_level = _as_int(info[3][10])
+    uid = 0
+    if len(info) > 2 and isinstance(info[2], list) and info[2]:
+        uid = _as_int(info[2][0])
     return DanmakuMessage(
         kind=DanmakuKind.DANMU,
         uname=_user_name(info),
@@ -76,6 +79,7 @@ def _danmu(command: dict[str, Any]) -> DanmakuMessage | None:
         badge_name=badge_name,
         badge_level=badge_level,
         guard_level=max(0, guard_level),
+        uid=uid,
         timestamp=time.time(),
     )
 
@@ -97,6 +101,7 @@ def _gift(command: dict[str, Any]) -> DanmakuMessage | None:
         gift_count=count,
         is_paid=is_paid,
         price=_as_float(data.get("price")),
+        uid=_as_int(data.get("uid")),
         timestamp=time.time(),
     )
 
@@ -119,6 +124,7 @@ def _super_chat(command: dict[str, Any]) -> DanmakuMessage | None:
         gift_name="醒目留言",
         is_paid=True,
         price=_as_float(data.get("price")),
+        uid=_as_int(data.get("uid")),
         timestamp=time.time(),
     )
 
@@ -138,6 +144,7 @@ def _guard(command: dict[str, Any]) -> DanmakuMessage | None:
         gift_count=count,
         is_paid=True,
         guard_level=level,
+        uid=_as_int(data.get("uid")),
         timestamp=time.time(),
     )
 

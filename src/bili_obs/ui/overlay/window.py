@@ -352,6 +352,7 @@ class OverlayWindow(QWidget):
     def set_locked(self, locked: bool, *, save: bool = True) -> None:
         locked = bool(locked)
         was_visible = self.isVisible()
+        changed = self._locked != locked
         self._locked = locked
         self.header.setVisible(not locked)
         self.composer.setVisible(not locked)
@@ -366,7 +367,8 @@ class OverlayWindow(QWidget):
         self._apply_win32_click_through()
         if save:
             self.controller.update_overlay_settings(overlay_locked=locked)
-        self.locked_changed.emit(locked)
+        if changed:
+            self.locked_changed.emit(locked)
 
     def toggle_lock(self) -> None:
         self.set_locked(not self._locked)

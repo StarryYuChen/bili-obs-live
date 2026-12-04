@@ -4,6 +4,7 @@ from bili_obs.danmaku.models import DanmakuKind, DanmakuMessage
 from bili_obs.security.secrets_store import SecretsStore
 from bili_obs.session.controller import AppController
 from bili_obs.settings import SettingsStore
+from bili_obs.stats import StatsStore
 from bili_obs.ui.overlay.window import OverlayWindow
 
 
@@ -11,6 +12,7 @@ def test_overlay_messages_and_lock_toggle(qtbot, tmp_path) -> None:
     controller = AppController(
         settings_store=SettingsStore(tmp_path / "settings.json"),
         secrets_store=SecretsStore(tmp_path / "secrets.json"),
+        stats_store=StatsStore(tmp_path / "stats.db"),
     )
     overlay = OverlayWindow(controller, mock_mode=True)
     qtbot.addWidget(overlay)
@@ -49,6 +51,7 @@ def test_overlay_geometry_is_saved(qtbot, tmp_path) -> None:
     controller = AppController(
         settings_store=SettingsStore(tmp_path / "settings.json"),
         secrets_store=SecretsStore(tmp_path / "secrets.json"),
+        stats_store=StatsStore(tmp_path / "stats.db"),
     )
     overlay = OverlayWindow(controller, mock_mode=True)
     qtbot.addWidget(overlay)

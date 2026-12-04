@@ -8,14 +8,19 @@ FORBIDDEN_NAMES = {
     "secrets.json",
     "settings.json",
     "app.log",
+    "stats.db",
     "refs",
     ".venv",
     "tests",
     "tools",
     "config",
     "logs",
+    "data",
+    "reports",
 }
-FORBIDDEN_PARTS = {"refs", ".venv", "tests", "tools"}
+FORBIDDEN_PARTS = {"refs", ".venv", "tests", "tools", "data", "reports"}
+FORBIDDEN_SUFFIXES = {".db", ".db-wal", ".db-shm", ".wav"}
+ALLOWED_WAVS = {"assets/achievement_unlock.wav"}
 SECRET_PATTERNS = [
     re.compile(rb"SESSDATA=[A-Za-z0-9%_\-]{6,}"),
     re.compile(rb"bili_jct=[A-Za-z0-9%_\-]{6,}"),
@@ -23,6 +28,8 @@ SECRET_PATTERNS = [
     re.compile(rb"streamname=live_[0-9]{4,}"),
     re.compile(rb"obs_password\s*[\"']?\s*[:=]\s*[\"'][^\"']{4,}"),
     re.compile(rb"\"cookies\"\s*:\s*\{[^}]{10,}\}"),
+    re.compile(rb"sk-[A-Za-z0-9_\-]{20,}"),
+    re.compile(rb"\"api_key\"\s*:\s*\"[^\"]{8,}\""),
 ]
 
 
@@ -40,6 +47,13 @@ def scan(root: Path) -> list[str]:
             continue
         if any(part.lower() in FORBIDDEN_PARTS for part in relative.parts):
             problems.append(f"forbidden directory in path: {relative}")
+            continue
+        normalized = relative.as_posix()
+        allowed_wav = any(
+            normalized == allowed or normalized.endswith("/" + allowed) for allowed in ALLOWED_WAVS
+        )
+        if path.suffix.lower() in FORBIDDEN_SUFFIXES and not allowed_wav:
+            problems.append(f"forbidden data/audio file: {relative}")
             continue
         try:
             data = path.read_bytes()

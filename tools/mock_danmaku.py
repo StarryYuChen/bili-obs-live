@@ -15,6 +15,7 @@ from bili_obs.danmaku.parser import parse_message, parse_online_rank_count  # no
 from bili_obs.security.secrets_store import SecretsStore  # noqa: E402
 from bili_obs.session.controller import AppController  # noqa: E402
 from bili_obs.settings import SettingsStore  # noqa: E402
+from bili_obs.stats import StatsStore  # noqa: E402
 from bili_obs.ui.overlay.window import OverlayWindow  # noqa: E402
 from bili_obs.ui.styles import APP_QSS  # noqa: E402
 
@@ -81,6 +82,7 @@ def main() -> int:
     controller = AppController(
         settings_store=SettingsStore(temp_dir / "settings.json"),
         secrets_store=SecretsStore(temp_dir / "secrets.json"),
+        stats_store=StatsStore(temp_dir / "stats.db"),
     )
     overlay = OverlayWindow(controller, mock_mode=True)
     overlay.set_status("本地 Mock 演示")
