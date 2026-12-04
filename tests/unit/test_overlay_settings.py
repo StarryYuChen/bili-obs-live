@@ -22,6 +22,8 @@ def test_overlay_settings_defaults_and_clamps() -> None:
     assert settings.overlay_y == 30
     assert settings.overlay_auto_show is True
     assert settings.overlay_hotkey_enabled is True
+    assert settings.minimize_to_tray is True
+    assert settings.overlay_show_entries is False
 
 
 def test_overlay_settings_round_trip() -> None:
@@ -37,6 +39,8 @@ def test_overlay_settings_round_trip() -> None:
         overlay_auto_show=False,
         overlay_hotkey_enabled=False,
         auto_connect_danmaku=False,
+        minimize_to_tray=False,
+        overlay_show_entries=True,
     )
     restored = AppSettings.from_dict(original.to_dict())
     assert restored == original

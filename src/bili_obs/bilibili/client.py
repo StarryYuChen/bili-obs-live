@@ -81,5 +81,10 @@ class BiliClient:
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return self._request("GET", url, params=params)
 
-    def post_form(self, url: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self._request("POST", url, data=data)
+    def post_form(
+        self,
+        url: str,
+        data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._request("POST", url, data=data, params=params)

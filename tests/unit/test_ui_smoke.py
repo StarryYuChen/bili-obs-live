@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from bili_obs.models import Account, AreaGroup, AreaOption, StreamCredentials
+from bili_obs.danmaku.models import DanmakuKind, DanmakuMessage, OnlineRankEntry, OnlineRankSnapshot
+from bili_obs.models import (
+    Account,
+    AreaGroup,
+    AreaOption,
+    ObsHealth,
+    ObsInputState,
+    ObsSceneState,
+    StreamCredentials,
+)
 from bili_obs.security.secrets_store import SecretsStore
 from bili_obs.session.controller import AppController
 from bili_obs.settings import SettingsStore
@@ -56,5 +65,35 @@ def test_live_page_locks_configuration_while_live(qtbot, tmp_path) -> None:
     assert page.start_btn.text() == "停止直播"
 
     controller.state.idle_after_stop()
+    window.close()
+    controller.shutdown()
+
+
+def test_viewer_and_obs_pages_render_lightweight_data(qtbot, tmp_path) -> None:
+    controller = make_controller(tmp_path)
+    window = MainWindow(controller)
+    qtbot.addWidget(window)
+    window.show()
+
+    window.viewer_page._set_rank(
+        OnlineRankSnapshot(
+            online_num=88,
+            entries=(OnlineRankEntry(rank=1, uid=1, uname="观众", score=1234),),
+        )
+    )
+    window.viewer_page._on_enter(
+        DanmakuMessage(DanmakuKind.INTERACT, "新观众", "进入直播间", "新粉", 3)
+    )
+    window.obs_page._on_scenes(ObsSceneState("主场景", ("主场景", "聊天")))
+    window.obs_page._on_inputs((ObsInputState("麦克风", "wasapi_input_capture", False),))
+    window.obs_page._on_health(
+        ObsHealth(bitrate_kbps=6000, fps=60, dropped_frames=2, drop_rate=0.1, duration_seconds=90)
+    )
+    assert window.viewer_page.count_label.text() == "88"
+    assert window.viewer_page.rank_table.rowCount() == 1
+    assert window.viewer_page.enter_list.count() == 1
+    assert window.obs_page.scene_combo.currentText() == "主场景"
+    assert window.obs_page.audio_table.rowCount() == 1
+    assert "kbps" in window.obs_page.bitrate_label.text()
     window.close()
     controller.shutdown()

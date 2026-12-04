@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from bili_obs.danmaku.models import DanmakuKind
-from bili_obs.danmaku.parser import parse_message
+from bili_obs.danmaku.parser import (
+    parse_message,
+    parse_online_rank_count,
+    parse_online_rank_v2,
+)
 
 
 def danmu_command(text: str = "晚上好") -> dict:
@@ -105,7 +109,50 @@ def test_parse_guard() -> None:
     assert message.is_paid is True
 
 
+def test_parse_interact_word_with_badge() -> None:
+    message = parse_message(
+        {
+            "cmd": "INTERACT_WORD",
+            "data": {
+                "uname": "新观众",
+                "uid": 123,
+                "msg_type": 1,
+                "fans_medal": {"medal_name": "新粉", "medal_level": 3},
+            },
+        }
+    )
+    assert message is not None
+    assert message.kind is DanmakuKind.INTERACT
+    assert message.uname == "新观众"
+    assert message.text == "进入直播间"
+    assert message.uid == 123
+    assert message.badge_name == "新粉"
+    assert message.badge_level == 3
+
+
+def test_parse_online_count_and_rank_snapshot() -> None:
+    assert parse_online_rank_count({"cmd": "ONLINE_RANK_COUNT", "data": {"count": 4321}}) == 4321
+    assert parse_online_rank_count({"cmd": "ONLINE_RANK_COUNT", "data": {"onlineNum": 12}}) == 12
+    entries = parse_online_rank_v2(
+        {
+            "cmd": "ONLINE_RANK_V2",
+            "data": {
+                "list": [
+                    {"rank": 2, "uid": 2, "uname": "B", "score": "20", "guard_level": 3},
+                    {"rank": 1, "uid": 1, "uname": "A", "score": 100},
+                ]
+            },
+        }
+    )
+    assert entries is not None
+    assert [entry.uname for entry in entries] == ["A", "B"]
+    assert entries[0].score == 100
+    assert entries[1].guard_level == 3
+
+
 def test_ignore_pk_and_unknown_events() -> None:
     assert parse_message({"cmd": "PK_BATTLE_START_NEW", "data": {}}) is None
     assert parse_message({"cmd": "SEND_GIFT"}) is None
     assert parse_message("not a dict") is None
+    assert parse_online_rank_count({"cmd": "ONLINE_RANK_COUNT"}) is None
+    assert parse_online_rank_v2({"cmd": "ONLINE_RANK_V2", "data": {}}) is None

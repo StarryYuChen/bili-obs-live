@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bili-obs-live"
-version = "0.3.0"
+version = "0.4.0"
 description = "A lightweight Windows desktop tool for starting Bilibili live streams through OBS."
 requires-python = ">=3.11"
 dependencies = [

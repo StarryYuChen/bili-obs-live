@@ -3,9 +3,14 @@ from __future__ import annotations
 from urllib.parse import parse_qs
 
 import httpx
+import pytest
 
 from bili_obs.bilibili.client import BiliClient
 from bili_obs.bilibili.live import LiveService
+from bili_obs.errors import BiliAPIError
+
+IMG_KEY = "0123456789abcdef" * 4
+SUB_KEY = "fedcba9876543210" * 4
 
 
 def make_service(handler) -> LiveService:
@@ -130,3 +135,84 @@ def test_room_live_and_stop_requests() -> None:
     assert service.is_room_live(100) is True
     service.stop_live(100, "csrf")
     assert any(path.endswith("/stopLive") for path in calls)
+
+
+def wbi_nav() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "code": 0,
+            "data": {
+                "wbi_img": {
+                    "img_url": f"https://i0.hdslb.com/bfs/wbi/{IMG_KEY}.png",
+                    "sub_url": f"https://i0.hdslb.com/bfs/wbi/{SUB_KEY}.png",
+                }
+            },
+        },
+    )
+
+
+def test_send_danmaku_signs_and_posts_form() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/x/web-interface/nav"):
+            return wbi_nav()
+        if request.url.path.endswith("/msg/send"):
+            seen["params"] = dict(request.url.params)
+            seen["form"] = parse_qs(request.content.decode())
+            return httpx.Response(200, json={"code": 0, "message": "0"})
+        raise AssertionError(request.url.path)
+
+    service = make_service(handler)
+    service.send_danmaku(100, "晚上好", "csrf-token")
+    params = seen["params"]
+    form = seen["form"]
+    assert isinstance(params, dict) and "w_rid" in params and "wts" in params
+    assert isinstance(form, dict)
+    assert form["msg"] == ["晚上好"]
+    assert form["roomid"] == ["100"]
+    assert form["csrf"] == ["csrf-token"]
+    assert form["csrf_token"] == ["csrf-token"]
+
+
+def test_send_danmaku_maps_frequency_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/x/web-interface/nav"):
+            return wbi_nav()
+        return httpx.Response(200, json={"code": 10030, "message": "发送太快"})
+
+    with pytest.raises(BiliAPIError) as exc:
+        make_service(handler).send_danmaku(100, "测试", "csrf")
+    assert "过快" in str(exc.value)
+
+
+def test_get_online_gold_rank_parses_text_entries() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getOnlineGoldRank"):
+            seen.update(dict(request.url.params))
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "onlineNum": 321,
+                        "OnlineRankItem": [
+                            {"userRank": 1, "uid": 7, "name": "榜一", "score": 999},
+                            {"userRank": 2, "uid": 8, "name": "榜二", "score": "12"},
+                            {"userRank": 3, "uid": 9, "name": "", "score": 1},
+                        ],
+                    },
+                },
+            )
+        raise AssertionError(request.url.path)
+
+    snapshot = make_service(handler).get_online_gold_rank(100, 42)
+    assert snapshot.online_num == 321
+    assert [entry.uname for entry in snapshot.entries] == ["榜一", "榜二"]
+    assert snapshot.entries[1].score == 12
+    assert seen["roomId"] == "100"
+    assert seen["ruid"] == "42"
+    assert seen["pageSize"] == "50"

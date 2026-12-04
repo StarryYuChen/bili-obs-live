@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import time
 
+from ..danmaku.models import OnlineRankEntry, OnlineRankSnapshot
+from ..danmaku.wbi import WbiSigner
 from ..errors import BiliAPIError
 from ..models import (
     AreaGroup,
@@ -32,11 +34,26 @@ FACE_CHECK_URL = (
 FACE_FALLBACK_URL = (
     "https://www.bilibili.com/blackboard/live/face-auth-middle.html?source_event=400&mid={uid}"
 )
+SEND_DANMAKU_URL = "https://api.live.bilibili.com/msg/send"
+ONLINE_GOLD_RANK_URL = (
+    "https://api.live.bilibili.com/xlive/general-interface/v1/rank/getOnlineGoldRank"
+)
+
+DANMAKU_SEND_MESSAGES = {
+    -101: "未登录或登录已过期，请重新扫码登录。",
+    -111: "CSRF 校验失败，请重新登录后再试。",
+    10030: "发送过快，请稍后再试。",
+    10031: "发送频率过高，请稍后再试。",
+    10032: "账号当前被禁言，无法发送弹幕。",
+    1003212: "弹幕字数超限，请缩短后重试。",
+    10039: "弹幕包含屏蔽词，请修改后再试。",
+}
 
 
 class LiveService:
     def __init__(self, client: BiliClient) -> None:
         self.client = client
+        self._wbi = WbiSigner(client)
 
     def get_server_time(self) -> int:
         data = self.client.get_json(SERVER_TIME_URL)
@@ -211,6 +228,81 @@ class LiveService:
             return None
         return StreamCredentials(addr=addr, code=code, live_key=str(payload.get("live_key") or ""))
 
+    def send_danmaku(self, room_id: str | int, message: str, csrf: str) -> None:
+        message = message.strip()
+        if not message:
+            raise BiliAPIError(-1, "empty danmaku", "弹幕内容不能为空。")
+        if len(message) > 20:
+            raise BiliAPIError(-1, "too long", "弹幕最多 20 个字符。")
+        params = self._wbi.sign({"web_location": "444.8"})
+        data = self.client.post_form(
+            SEND_DANMAKU_URL,
+            params=params,
+            data={
+                "color": 16777215,
+                "fontsize": 25,
+                "mode": 1,
+                "bubble": 0,
+                "msg": message,
+                "csrf": csrf,
+                "csrf_token": csrf,
+                "roomid": int(room_id),
+                "rnd": int(time.time()),
+            },
+        )
+        try:
+            code = int(data.get("code", -1))
+        except (TypeError, ValueError):
+            code = -1
+        if code != 0:
+            raw = str(data.get("message") or data.get("msg") or "")
+            raise BiliAPIError(code, raw, _danmaku_error_message(code, raw))
+        logger.info("发送弹幕成功（内容不记录）")
+
+    def get_online_gold_rank(
+        self,
+        room_id: str | int,
+        ruid: str | int,
+        *,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> OnlineRankSnapshot:
+        data = self.client.get_json(
+            ONLINE_GOLD_RANK_URL,
+            params={
+                "roomId": str(room_id),
+                "ruid": str(ruid),
+                "page": str(max(1, page)),
+                "pageSize": str(max(1, min(50, page_size))),
+            },
+        )
+        ensure_code_zero(data, "获取高能榜")
+        payload = data.get("data")
+        if not isinstance(payload, dict):
+            raise BiliAPIError(-1, "rank payload missing", "B站返回的高能榜数据格式不正确。")
+        online_num = _safe_int(payload.get("onlineNum"))
+        items = payload.get("OnlineRankItem")
+        if not isinstance(items, list):
+            items = []
+        entries: list[OnlineRankEntry] = []
+        for item in items[:50]:
+            if not isinstance(item, dict):
+                continue
+            uname = str(item.get("name") or "").strip()
+            if not uname:
+                continue
+            entries.append(
+                OnlineRankEntry(
+                    rank=max(1, _safe_int(item.get("userRank"), len(entries) + 1)),
+                    uid=_safe_int(item.get("uid")),
+                    uname=uname[:80],
+                    score=max(0, _safe_int(item.get("score"))),
+                    guard_level=max(0, _safe_int(item.get("guard_level"))),
+                )
+            )
+        entries.sort(key=lambda entry: entry.rank)
+        return OnlineRankSnapshot(online_num=max(0, online_num), entries=tuple(entries))
+
     def stop_live(self, room_id: str | int, csrf: str) -> None:
         data = self.client.post_form(
             STOP_LIVE_URL,
@@ -244,6 +336,27 @@ class LiveService:
         if not isinstance(payload, dict):
             return False
         return bool(payload.get("is_identified"))
+
+
+def _safe_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _danmaku_error_message(code: int, raw: str) -> str:
+    if code in DANMAKU_SEND_MESSAGES:
+        return DANMAKU_SEND_MESSAGES[code]
+    if "禁言" in raw:
+        return "账号当前被禁言，无法发送弹幕。"
+    if "屏蔽" in raw or "敏感" in raw:
+        return "弹幕包含屏蔽词，请修改后再试。"
+    if "过快" in raw or "频繁" in raw:
+        return "发送过快，请稍后再试。"
+    if "长" in raw:
+        return "弹幕字数超限，请缩短后重试。"
+    return f"发送弹幕失败（错误码 {code}）：{raw or '请稍后重试。'}"
 
 
 def timestamp_now() -> int:

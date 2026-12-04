@@ -20,7 +20,7 @@ from .api import fetch_danmu_info
 from .errors import DanmakuAuthError, DanmakuError, DanmakuPacketError
 from .models import DanmakuConfig, DanmakuMessage
 from .packet import BiliPacket, decode_packets, encode_packet
-from .parser import parse_message
+from .parser import parse_message, parse_online_rank_count, parse_online_rank_v2
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,8 @@ class DanmakuEngine(QObject):
     status_changed = Signal(str)
     connected_changed = Signal(bool)
     error_occurred = Signal(str)
+    online_count_changed = Signal(int)
+    online_rank_changed = Signal(object)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -230,6 +232,17 @@ class DanmakuEngine(QObject):
                 command = json.loads(packet.body.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 logger.warning("弹幕业务数据不是有效 JSON")
+                return False
+            cmd = str(command.get("cmd") or "") if isinstance(command, dict) else ""
+            if cmd == "ONLINE_RANK_COUNT":
+                count = parse_online_rank_count(command)
+                if count is not None:
+                    self.online_count_changed.emit(count)
+                return False
+            if cmd == "ONLINE_RANK_V2":
+                entries = parse_online_rank_v2(command)
+                if entries is not None:
+                    self.online_rank_changed.emit(entries)
                 return False
             message: DanmakuMessage | None = parse_message(command)
             if message is not None:

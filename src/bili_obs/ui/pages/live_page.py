@@ -132,6 +132,23 @@ class LivePage(QWidget):
         hint = QLabel("开播时会自动同步标题；直播中配置将锁定，避免误操作。")
         hint.setObjectName("TinyMuted")
         layout.addWidget(hint)
+
+        send_row = QHBoxLayout()
+        send_row.setSpacing(8)
+        self.danmaku_edit = QLineEdit()
+        self.danmaku_edit.setMaxLength(20)
+        self.danmaku_edit.setPlaceholderText("快捷发送弹幕（最多 20 字，回车发送）")
+        self.danmaku_edit.returnPressed.connect(self._send_danmaku)
+        self.danmaku_edit.setEnabled(False)
+        send_row.addWidget(self.danmaku_edit, 1)
+        self.danmaku_send_btn = make_button("发送弹幕", "Primary")
+        self.danmaku_send_btn.setEnabled(False)
+        self.danmaku_send_btn.clicked.connect(self._send_danmaku)
+        send_row.addWidget(self.danmaku_send_btn)
+        layout.addLayout(send_row)
+        self.danmaku_send_status = QLabel("")
+        self.danmaku_send_status.setObjectName("TinyMuted")
+        layout.addWidget(self.danmaku_send_status)
         return card
 
     def _build_status_card(self) -> Card:
@@ -214,9 +231,13 @@ class LivePage(QWidget):
         c.obs_status_changed.connect(self._on_obs_status)
         c.obs_stopped_while_live.connect(self._ask_close_after_obs_stop)
         c.busy_changed.connect(self._on_busy)
+        c.danmaku_send_result.connect(self._on_danmaku_send_result)
 
     # ------------------------------------------------------------- account
     def _on_account(self, value: object) -> None:
+        enabled = isinstance(value, Account)
+        self.danmaku_edit.setEnabled(enabled)
+        self.danmaku_send_btn.setEnabled(enabled)
         if isinstance(value, Account):
             self.avatar.setText(value.uname[:1] or "B")
             self.name_label.setText(value.uname)
@@ -239,6 +260,20 @@ class LivePage(QWidget):
     def _open_login(self) -> None:
         dialog = QRLoginDialog(self.controller, self)
         dialog.exec()
+
+    def _send_danmaku(self) -> None:
+        text = self.danmaku_edit.text().strip()
+        if not text:
+            return
+        self.danmaku_send_btn.setEnabled(False)
+        self.danmaku_send_status.setText("发送中…")
+        self.controller.send_danmaku(text)
+
+    def _on_danmaku_send_result(self, ok: bool, message: str) -> None:
+        self.danmaku_send_btn.setEnabled(self.controller.account is not None)
+        self.danmaku_send_status.setText(message)
+        if ok:
+            self.danmaku_edit.clear()
 
     def _logout(self) -> None:
         if self.controller.is_live:

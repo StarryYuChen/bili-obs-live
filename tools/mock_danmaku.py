@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bili_obs.danmaku.models import DanmakuKind, DanmakuMessage  # noqa: E402
+from bili_obs.danmaku.parser import parse_message, parse_online_rank_count  # noqa: E402
 from bili_obs.security.secrets_store import SecretsStore  # noqa: E402
 from bili_obs.session.controller import AppController  # noqa: E402
 from bili_obs.settings import SettingsStore  # noqa: E402
@@ -19,10 +20,22 @@ from bili_obs.ui.styles import APP_QSS  # noqa: E402
 
 
 class MockFeed(QObject):
-    def __init__(self, overlay: OverlayWindow) -> None:
+    def __init__(self, overlay: OverlayWindow, controller: AppController) -> None:
         super().__init__(overlay)
         self.overlay = overlay
+        self.controller = controller
         self.index = 0
+        self.enter_message = parse_message(
+            {
+                "cmd": "INTERACT_WORD",
+                "data": {
+                    "uname": "新观众",
+                    "uid": 123456,
+                    "msg_type": 1,
+                    "fans_medal": {"medal_name": "新粉", "medal_level": 3},
+                },
+            }
+        )
         self.messages = [
             DanmakuMessage(DanmakuKind.DANMU, "小明", "主播晚上好！", "粉丝团", 12),
             DanmakuMessage(DanmakuKind.DANMU, "路人甲", "这个操作太秀了", "", 0),
@@ -45,7 +58,16 @@ class MockFeed(QObject):
         self.timer.start()
 
     def emit_next(self) -> None:
-        self.overlay.append_message(self.messages[self.index % len(self.messages)])
+        if self.enter_message is not None and self.index % 4 == 3:
+            self.overlay.append_message(self.enter_message)
+            self.controller.viewer_enter.emit(self.enter_message)
+        else:
+            self.overlay.append_message(self.messages[self.index % len(self.messages)])
+        count = parse_online_rank_count(
+            {"cmd": "ONLINE_RANK_COUNT", "data": {"count": 1200 + self.index * 3}}
+        )
+        if count is not None:
+            self.controller.viewer_count_changed.emit(count)
         self.index += 1
 
 
@@ -67,7 +89,7 @@ def main() -> int:
     if "--locked" in sys.argv:
         overlay.set_locked(True)
 
-    feed = MockFeed(overlay)
+    feed = MockFeed(overlay, controller)
     feed.start()
     overlay.closed.connect(app.quit)
     app.aboutToQuit.connect(overlay.shutdown)

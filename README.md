@@ -26,6 +26,11 @@
 - 无边框、半透明、始终置顶的独立悬浮窗
 - 鼠标点击穿透（`WindowTransparentForInput` + Win32 `WS_EX_TRANSPARENT`）
 - Windows 原生 `RegisterHotKey` 全局快捷键 `Ctrl+Shift+T`
+- 系统托盘：关闭/最小化收起、双击恢复、托盘菜单控制悬浮窗与下播退出
+- 快捷发送弹幕：主界面与解锁态悬浮窗输入栏，带基础频率限制和错误提示
+- 观众面板：实时高能人数、高能榜、最近进房（上限 50 条），45~60 秒低频刷新
+- OBS 健康度：2 秒轮询码率/FPS/丢帧/时长，仅在推流时启用
+- OBS 快捷遥控：场景切换、常用音源静音/取消静音
 - 本地 Mock 弹幕演示
 - PyInstaller onedir 绿色版与 WiX v5 标准 `.msi`
 
@@ -36,7 +41,7 @@ PK 功能已明确取消，不包含任何 PK 事件解析、比分或模拟。
 > 截图占位：`docs/screenshots/main.png`、`docs/screenshots/overlay.png`、`docs/screenshots/settings.png`。
 > 后续替换为真实截图，不在仓库中提交包含个人信息或直播画面的图片。
 
-| 主控面板 | 弹幕悬浮窗 | 设置页 |
+| 主控面板 | 观众 / 高能榜 | OBS 遥控 |
 | --- | --- | --- |
 | 待补充 | 待补充 | 待补充 |
 
@@ -113,6 +118,48 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 - 按 `Ctrl+Shift+T` 在锁定/交互模式间切换；
 - 窗口位置、尺寸、透明度、字号、锁定状态会持久化；
 - 设置页提供“重置窗口位置”和全局快捷键开关。
+- 解锁状态下底部显示快捷弹幕输入栏；锁定穿透后自动隐藏，保持画面干净。
+
+## 系统托盘与窗口行为
+
+设置页默认开启“点击关闭按钮或最小化时收起至系统托盘”。托盘支持：
+
+- 左键单击/双击恢复并置前主窗口；
+- 显示/隐藏主窗口；
+- 显示/隐藏弹幕悬浮窗；
+- 切换悬浮窗鼠标穿透锁定；
+- 停止直播（仅直播中可用）；
+- 彻底退出：若正在直播，先确认，再停止弹幕线程、注销全局热键并清理托盘图标。
+
+关闭托盘开关后，关闭主窗口会按原有的退出确认逻辑处理。
+
+## 观众 / 高能榜
+
+- 弹幕流被动解析 `INTERACT_WORD` 进房动态、`ONLINE_RANK_COUNT` 人数和 `ONLINE_RANK_V2` 高能榜快照；
+- 高能榜只拉取单页最多 50 条文本数据，不下载头像，不做全量爬取；
+- 直播中或弹幕连接期间每 50 秒低频自动刷新，也可手动刷新；
+- 最近进房记录限制 50 条；
+- 悬浮窗进房提醒默认关闭，可在设置页开启，避免人多时刷屏。
+
+## 快捷发送弹幕
+
+- 主界面“直播配置”卡片提供输入框和发送按钮，支持回车；
+- 悬浮窗解锁时可交互，底部出现紧凑输入栏，锁定穿透后隐藏；
+- 字符上限 20，带 2 秒最小间隔和 10 秒 5 条的基础频率控制；
+- 明确提示未登录、发送过快、被禁言、字数超限、屏蔽词等常见错误；
+- 日志不记录完整 Cookie、csrf 或弹幕内容。
+
+## OBS 推流健康度与遥控
+
+仅使用 OBS WebSocket 5.x，不内嵌 FFmpeg/libobs：
+
+- OBS 已连接且推流中时，每 2 秒读取 `GetStreamStatus` 和 `GetStats`；
+- 基于两次 `outputBytes` 差值计算实时码率，展示 FPS、丢帧数/丢帧率、推流时长；
+- 未连接或未推流时停止轮询，保持闲置零额外消耗；
+- 场景列表、当前场景、音源静音状态通过 `GetSceneList`、`GetInputList`、`GetInputMute` 获取；
+- 支持 `SetCurrentProgramScene` 和 `ToggleInputMute`；
+- 监听 `CurrentProgramSceneChanged`、`InputMuteStateChanged` 自动同步；
+- OBS 断开或请求失败时降级显示，不阻塞 UI。
 
 ## 本地 Mock 演示
 
@@ -128,7 +175,7 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 .\.venv\Scripts\python.exe tools\mock_danmaku.py --locked
 ```
 
-会循环推送普通弹幕、粉丝牌弹幕、免费/付费礼物、SC 和上舰消息。
+会循环推送普通弹幕、粉丝牌弹幕、免费/付费礼物、SC、上舰、进房和在线人数消息，用于验收观众面板与悬浮窗进房提醒。
 
 ## 构建 MSI
 
@@ -150,7 +197,7 @@ build_msi.bat
 产物：
 
 ```text
-release\BiliOBSLive-0.3.0-x64.msi
+release\BiliOBSLive-0.4.0-x64.msi
 dist\BiliOBSLive\
 ```
 
@@ -174,7 +221,7 @@ MSI 安装目录为 `C:\Program Files\BiliOBSLive`，自动创建桌面/开始�
 .\.venv\Scripts\python.exe -m ruff format --check src main.py tests tools
 ```
 
-当前共 56 个测试，覆盖登录、签名、分区、开播/下播、OBS 状态机、WBI、zlib/Brotli、消息解析、悬浮窗、路径隔离和图标生成。
+当前共 67 个测试，覆盖登录、签名、分区、开播/下播、OBS 状态机/健康度/场景/静音、WBI、zlib/Brotli、消息解析、弹幕发送、观众高能榜、悬浮窗、托盘设置、路径隔离和图标生成。
 
 ## 项目结构
 

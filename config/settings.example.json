@@ -8,6 +8,8 @@
   "stop_policy": "ask",
   "restore_obs_settings": false,
   "auto_connect_danmaku": true,
+  "minimize_to_tray": true,
+  "overlay_show_entries": false,
   "overlay_x": null,
   "overlay_y": null,
   "overlay_w": 520,

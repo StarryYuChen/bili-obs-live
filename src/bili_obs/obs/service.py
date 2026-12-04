@@ -13,7 +13,14 @@ from ..errors import (
     ObsError,
     ObsRequestError,
 )
-from ..models import ObsConnectionInfo, ObsStreamSettings, ObsStreamStatus
+from ..models import (
+    ObsConnectionInfo,
+    ObsInputState,
+    ObsSceneState,
+    ObsStats,
+    ObsStreamSettings,
+    ObsStreamStatus,
+)
 from .errors import already_streaming_error, raise_obs_error
 
 logger = logging.getLogger(__name__)
@@ -91,7 +98,72 @@ class ObsService:
         return ObsStreamStatus(
             active=bool(raw.get("outputActive")),
             reconnecting=bool(raw.get("outputReconnecting")),
+            output_bytes=_int(raw.get("outputBytes")),
+            output_duration_ms=_int(raw.get("outputDuration")),
+            output_skipped_frames=_int(raw.get("outputSkippedFrames")),
+            output_total_frames=_int(raw.get("outputTotalFrames")),
         )
+
+    def get_stats(self) -> ObsStats:
+        raw = self._call("send", "GetStats", raw=True)
+        if not isinstance(raw, dict):
+            raise ObsRequestError("OBS 返回的性能数据格式不正确。")
+        return ObsStats(
+            active_fps=_float(raw.get("activeFps")),
+            cpu_usage=_float(raw.get("cpuUsage")),
+            output_skipped_frames=_int(raw.get("outputSkippedFrames")),
+            output_total_frames=_int(raw.get("outputTotalFrames")),
+        )
+
+    def get_health_snapshot(self) -> tuple[ObsStreamStatus, ObsStats]:
+        return self.get_stream_status(), self.get_stats()
+
+    def get_scene_list(self) -> ObsSceneState:
+        raw = self._call("send", "GetSceneList", raw=True)
+        if not isinstance(raw, dict):
+            raise ObsRequestError("OBS 返回的场景列表格式不正确。")
+        scenes = raw.get("scenes")
+        names: list[str] = []
+        if isinstance(scenes, list):
+            for scene in scenes:
+                if isinstance(scene, dict) and scene.get("sceneName"):
+                    names.append(str(scene["sceneName"]))
+        return ObsSceneState(
+            current=str(raw.get("currentProgramSceneName") or ""),
+            scenes=tuple(names),
+        )
+
+    def get_control_snapshot(self) -> tuple[ObsSceneState, tuple[ObsInputState, ...]]:
+        scenes = self.get_scene_list()
+        raw = self._call("send", "GetInputList", raw=True)
+        inputs: list[ObsInputState] = []
+        if isinstance(raw, dict) and isinstance(raw.get("inputs"), list):
+            for item in raw["inputs"]:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("inputName") or "")
+                kind = str(item.get("inputKind") or "")
+                if not name or not _is_audio_input(kind):
+                    continue
+                muted = self._call(
+                    "send",
+                    "GetInputMute",
+                    {"inputName": name},
+                    raw=True,
+                )
+                muted_value = bool(muted.get("inputMuted")) if isinstance(muted, dict) else False
+                inputs.append(ObsInputState(name=name, kind=kind, muted=muted_value))
+        return scenes, tuple(inputs)
+
+    def set_current_program_scene(self, scene_name: str) -> None:
+        if not scene_name:
+            raise ObsRequestError("场景名称为空。")
+        self._call("set_current_program_scene", scene_name)
+
+    def toggle_input_mute(self, input_name: str) -> None:
+        if not input_name:
+            raise ObsRequestError("音源名称为空。")
+        self._call("toggle_input_mute", input_name)
 
     def get_stream_settings(self) -> ObsStreamSettings:
         raw = self._call("send", "GetStreamServiceSettings", raw=True)
@@ -168,6 +240,27 @@ class ObsService:
             snapshot.settings,
         )
         logger.info("已恢复 OBS 原有推流设置")
+
+
+def _int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(value: object, default: float = 0.0) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _is_audio_input(kind: str) -> bool:
+    lowered = kind.lower()
+    return any(
+        marker in lowered for marker in ("wasapi", "coreaudio", "pulse", "alsa", "audio", "jack")
+    )
 
 
 def obs_is_available(host: str, port: int, password: str) -> bool:

@@ -50,13 +50,14 @@ class SettingsPage(QWidget):
 
         title = QLabel("设置")
         title.setObjectName("PageTitle")
-        subtitle = QLabel("配置 OBS、下播联动与桌面弹幕悬浮窗。")
+        subtitle = QLabel("配置 OBS、下播联动、系统托盘与桌面弹幕悬浮窗。")
         subtitle.setObjectName("PageSub")
         root.addWidget(title)
         root.addWidget(subtitle)
 
         root.addWidget(self._build_obs_card())
         root.addWidget(self._build_policy_card())
+        root.addWidget(self._build_window_card())
         root.addWidget(self._build_overlay_card())
         root.addStretch(1)
         scroll.setWidget(content)
@@ -158,6 +159,24 @@ class SettingsPage(QWidget):
         layout.addLayout(save_row)
         return card
 
+    def _build_window_card(self) -> Card:
+        card = Card()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(10)
+
+        title = QLabel("窗口行为")
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+        self.minimize_to_tray_check = QCheckBox("点击关闭按钮或最小化时收起至系统托盘（默认开启）")
+        self.minimize_to_tray_check.toggled.connect(self._on_minimize_to_tray_changed)
+        layout.addWidget(self.minimize_to_tray_check)
+        hint = QLabel("关闭本开关后，关闭主窗口会按原有逻辑退出程序。")
+        hint.setObjectName("TinyMuted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        return card
+
     def _build_overlay_card(self) -> Card:
         card = Card()
         layout = QVBoxLayout(card)
@@ -205,6 +224,10 @@ class SettingsPage(QWidget):
         self.hotkey_check = QCheckBox("启用全局快捷键 Ctrl+Shift+T（切换锁定/穿透）")
         self.hotkey_check.toggled.connect(self._on_hotkey_changed)
         layout.addWidget(self.hotkey_check)
+
+        self.show_entries_check = QCheckBox("在悬浮窗显示进房提醒（默认关闭，避免刷屏）")
+        self.show_entries_check.toggled.connect(self._on_show_entries_changed)
+        layout.addWidget(self.show_entries_check)
 
         button_row = QHBoxLayout()
         self.lock_btn = make_button("锁定 / 穿透")
@@ -254,6 +277,8 @@ class SettingsPage(QWidget):
             (self.auto_show_check, settings.overlay_auto_show),
             (self.auto_connect_check, settings.auto_connect_danmaku),
             (self.hotkey_check, settings.overlay_hotkey_enabled),
+            (self.minimize_to_tray_check, settings.minimize_to_tray),
+            (self.show_entries_check, settings.overlay_show_entries),
         ):
             checkbox.blockSignals(True)
             checkbox.setChecked(value)
@@ -333,6 +358,12 @@ class SettingsPage(QWidget):
     def _on_hotkey_changed(self, checked: bool) -> None:
         if self.overlay is not None:
             self.overlay.set_hotkey_enabled(checked)
+
+    def _on_show_entries_changed(self, checked: bool) -> None:
+        self.controller.update_overlay_settings(overlay_show_entries=checked)
+
+    def _on_minimize_to_tray_changed(self, checked: bool) -> None:
+        self.controller.update_overlay_settings(minimize_to_tray=checked)
 
     def _toggle_lock(self) -> None:
         if self.overlay is not None:

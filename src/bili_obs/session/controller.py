@@ -1,27 +1,37 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 
-from PySide6.QtCore import QObject, QThreadPool, Signal
+from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 
 from ..bilibili.auth import AuthService
 from ..bilibili.client import BiliClient
 from ..bilibili.live import LiveService
 from ..danmaku.engine import DanmakuEngine
-from ..danmaku.models import DanmakuConfig
+from ..danmaku.models import (
+    DanmakuConfig,
+    DanmakuKind,
+    OnlineRankEntry,
+    OnlineRankSnapshot,
+)
 from ..errors import BiliError, ObsError
 from ..models import (
     Account,
     AreaGroup,
     LivePhase,
     ObsConnectionInfo,
+    ObsSceneState,
+    ObsStats,
     ObsStreamSettings,
+    ObsStreamStatus,
     StartOutcome,
     StreamCredentials,
 )
+from ..obs.health import compute_health
 from ..obs.listener import ObsEventListener, obs_state_is_stopped
 from ..obs.service import ObsService
 from ..security.redaction import redactor
@@ -53,6 +63,17 @@ class AppController(QObject):
     danmaku_message = Signal(object)
     danmaku_status = Signal(str)
     danmaku_connected = Signal(bool)
+    danmaku_send_result = Signal(bool, str)
+    viewer_enter = Signal(object)
+    viewer_count_changed = Signal(int)
+    online_rank_changed = Signal(object)
+    viewer_refresh_state = Signal(bool, str)
+    obs_health_changed = Signal(object)
+    obs_scene_state_changed = Signal(object)
+    obs_inputs_changed = Signal(object)
+    obs_current_scene_changed = Signal(str)
+    obs_input_mute_changed = Signal(str, bool)
+    obs_control_status = Signal(str)
     settings_changed = Signal()
     shutdown_ready = Signal()
 
@@ -75,11 +96,22 @@ class AppController(QObject):
         self.auth = AuthService(self.client, self.secrets_store)
         self.live = LiveService(self.client)
         self.danmaku = DanmakuEngine(self)
-        self.danmaku.message_received.connect(self.danmaku_message)
+        self.danmaku.message_received.connect(self._on_danmaku_message)
         self.danmaku.status_changed.connect(self.danmaku_status)
         self.danmaku.connected_changed.connect(self.danmaku_connected)
         self.danmaku.error_occurred.connect(self.error.emit)
+        self.danmaku.online_count_changed.connect(self._on_online_count)
+        self.danmaku.online_rank_changed.connect(self._on_online_rank)
         self._danmaku_connected = False
+        self._danmaku_send_inflight = False
+        self._danmaku_send_times: list[float] = []
+        self._last_danmaku_send = 0.0
+        self._viewer_count = 0
+        self._online_entries: tuple[OnlineRankEntry, ...] = ()
+        self._rank_inflight = False
+        self._rank_timer = QTimer(self)
+        self._rank_timer.setInterval(50_000)
+        self._rank_timer.timeout.connect(lambda: self.refresh_online_rank(auto=True))
         self.danmaku.connected_changed.connect(self._on_danmaku_connected)
         self.obs = ObsService(
             self.settings.obs_host,
@@ -98,6 +130,15 @@ class AppController(QObject):
         self._obs_push_inflight = False
         self._stop_after_obs_push = False
         self._obs_prompt_active = False
+        self._obs_connected = False
+        self._obs_streaming = False
+        self._obs_health_inflight = False
+        self._obs_last_bytes = 0
+        self._obs_last_time = 0.0
+        self._obs_health_timer = QTimer(self)
+        self._obs_health_timer.setInterval(2_000)
+        self._obs_health_timer.timeout.connect(self._poll_obs_health)
+        self._obs_control_inflight = False
         self._shutting_down = False
 
     @property
@@ -252,17 +293,129 @@ class AppController(QObject):
         )
         self.danmaku.start(config)
         self.danmaku_status.emit("正在连接弹幕服务器…")
+        self._update_rank_timer()
 
     def disconnect_danmaku(self) -> None:
         if not self.danmaku.is_running:
             self.danmaku_connected.emit(False)
+            self._update_rank_timer()
             return
         self.danmaku.stop()
         self.danmaku_status.emit("弹幕已断开")
         self.danmaku_connected.emit(False)
+        self._update_rank_timer()
 
     def _on_danmaku_connected(self, connected: bool) -> None:
         self._danmaku_connected = connected
+        self._update_rank_timer()
+        if connected:
+            self.refresh_online_rank(auto=True)
+
+    def _on_danmaku_message(self, message: object) -> None:
+        if message is None:
+            return
+        if getattr(message, "kind", None) is DanmakuKind.INTERACT:
+            self.viewer_enter.emit(message)
+            if self.settings.overlay_show_entries:
+                self.danmaku_message.emit(message)
+            return
+        self.danmaku_message.emit(message)
+
+    def _on_online_count(self, count: int) -> None:
+        self._viewer_count = max(0, int(count))
+        self.viewer_count_changed.emit(self._viewer_count)
+
+    def _on_online_rank(self, entries: object) -> None:
+        if not isinstance(entries, tuple):
+            return
+        self._online_entries = entries[:50]
+        self.online_rank_changed.emit(
+            OnlineRankSnapshot(online_num=self._viewer_count, entries=self._online_entries)
+        )
+
+    def _update_rank_timer(self) -> None:
+        active = self.account is not None and (self.state.bili_live or self._danmaku_connected)
+        if active and not self._rank_timer.isActive():
+            self._rank_timer.start()
+        elif not active and self._rank_timer.isActive():
+            self._rank_timer.stop()
+
+    def refresh_online_rank(self, *, auto: bool = False) -> None:
+        if self.account is None or self._rank_inflight:
+            return
+        if auto and not (self.state.bili_live or self._danmaku_connected):
+            return
+        self._rank_inflight = True
+        if not auto:
+            self.viewer_refresh_state.emit(True, "正在刷新高能榜…")
+        account = self.account
+
+        def done(result: object) -> None:
+            self._rank_inflight = False
+            if isinstance(result, OnlineRankSnapshot):
+                self._viewer_count = max(0, result.online_num)
+                self._online_entries = result.entries
+                self.viewer_count_changed.emit(self._viewer_count)
+                self.online_rank_changed.emit(result)
+            self.viewer_refresh_state.emit(False, "高能榜已刷新")
+            self._update_rank_timer()
+
+        def failed(message: str) -> None:
+            self._rank_inflight = False
+            self.viewer_refresh_state.emit(False, "高能榜刷新失败")
+            if not auto:
+                self.warning.emit(f"高能榜刷新失败：{message}")
+
+        self._run(
+            lambda: self.live.get_online_gold_rank(account.room_id, account.uid),
+            done,
+            failed,
+        )
+
+    def send_danmaku(self, message: str) -> None:
+        if self.account is None:
+            self.danmaku_send_result.emit(False, "请先扫码登录。")
+            return
+        text = message.strip()
+        if not text:
+            self.danmaku_send_result.emit(False, "弹幕内容不能为空。")
+            return
+        if len(text) > 20:
+            self.danmaku_send_result.emit(False, "弹幕最多 20 个字符。")
+            return
+        if self._danmaku_send_inflight:
+            self.danmaku_send_result.emit(False, "上一条弹幕正在发送中，请稍候。")
+            return
+        now = time.monotonic()
+        self._danmaku_send_times = [value for value in self._danmaku_send_times if now - value < 10]
+        if now - self._last_danmaku_send < 2.0:
+            self.danmaku_send_result.emit(False, "发送过快，请 2 秒后再试。")
+            return
+        if len(self._danmaku_send_times) >= 5:
+            self.danmaku_send_result.emit(False, "10 秒内发送过于频繁，请稍后再试。")
+            return
+        self._danmaku_send_inflight = True
+        self._last_danmaku_send = now
+        self._danmaku_send_times.append(now)
+        account = self.account
+
+        def done(_result: object) -> None:
+            self._danmaku_send_inflight = False
+            self.danmaku_send_result.emit(True, "弹幕已发送")
+
+        def failed(message: str) -> None:
+            self._danmaku_send_inflight = False
+            self.danmaku_send_result.emit(False, message)
+
+        self._run(
+            lambda: self.live.send_danmaku(
+                account.room_id,
+                text,
+                account.cookies.get("bili_jct", ""),
+            ),
+            done,
+            failed,
+        )
 
     def update_overlay_settings(self, **values: object) -> None:
         int_fields = {
@@ -279,6 +432,8 @@ class AppController(QObject):
             "overlay_auto_show",
             "overlay_hotkey_enabled",
             "auto_connect_danmaku",
+            "minimize_to_tray",
+            "overlay_show_entries",
         }
         for key, value in values.items():
             if not hasattr(self.settings, key):
@@ -308,6 +463,7 @@ class AppController(QObject):
         self.state.logged_out()
         self.phase_changed.emit(str(LivePhase.LOGGED_OUT), "已退出登录")
         self.auth_required.emit("请扫码登录")
+        self._update_rank_timer()
 
     # -------------------------------------------------------------- areas
     def refresh_areas(self) -> None:
@@ -394,6 +550,7 @@ class AppController(QObject):
         self.state.live(result.credentials, obs_managed=False)
         self.phase_changed.emit(str(LivePhase.LIVE), "B站已开播")
         self.stream_ready.emit(result.credentials)
+        self._update_rank_timer()
         if self.settings.auto_connect_danmaku:
             self.connect_danmaku()
         if self.settings.auto_push:
@@ -490,6 +647,7 @@ class AppController(QObject):
         self.stream_ready.emit(None)
         self.obs_status_changed.emit("OBS 未推流")
         self.phase_changed.emit(str(LivePhase.IDLE), "直播已停止")
+        self._update_rank_timer()
         if isinstance(warnings, list):
             for warning in warnings:
                 self.warning.emit(str(warning))
@@ -594,23 +752,156 @@ class AppController(QObject):
         )
         self.listener.connection_changed.connect(self._on_obs_connection_changed)
         self.listener.stream_state_changed.connect(self._on_obs_stream_state)
+        self.listener.current_scene_changed.connect(self.obs_current_scene_changed)
+        self.listener.input_mute_changed.connect(self.obs_input_mute_changed)
         self.listener.start()
 
     def stop_obs_listener(self) -> None:
+        self._stop_obs_health()
+        self._obs_connected = False
+        self._obs_streaming = False
         if self.listener is not None:
             self.listener.stop()
             self.listener.deleteLater()
             self.listener = None
 
     def _on_obs_connection_changed(self, connected: bool, message: str) -> None:
+        self._obs_connected = connected
         self.obs_connection_changed.emit(connected, message)
-        if not connected:
+        if connected:
+            self._query_obs_stream_state()
+            self.refresh_obs_controls()
+        else:
+            self._obs_streaming = False
+            self._stop_obs_health()
+            self.obs_health_changed.emit(None)
+            self.obs_scene_state_changed.emit(ObsSceneState(current="", scenes=()))
+            self.obs_inputs_changed.emit(())
             self.obs_status_changed.emit("OBS 未连接")
 
+    def _query_obs_stream_state(self) -> None:
+        self._run(
+            self.obs.get_stream_status,
+            self._on_obs_initial_status,
+            lambda _message: None,
+        )
+
+    def _on_obs_initial_status(self, result: object) -> None:
+        if not self._obs_connected or not isinstance(result, ObsStreamStatus):
+            return
+        self._obs_streaming = result.active
+        if result.active:
+            self._start_obs_health()
+        else:
+            self._stop_obs_health()
+
+    def _start_obs_health(self) -> None:
+        if not self._obs_connected or not self._obs_streaming:
+            return
+        if not self._obs_health_timer.isActive():
+            self._obs_last_bytes = 0
+            self._obs_last_time = 0.0
+            self._obs_health_timer.start()
+        self._poll_obs_health()
+
+    def _stop_obs_health(self) -> None:
+        was_active = self._obs_health_timer.isActive()
+        self._obs_health_timer.stop()
+        self._obs_health_inflight = False
+        self._obs_last_bytes = 0
+        self._obs_last_time = 0.0
+        if was_active:
+            self.obs_health_changed.emit(None)
+
+    def _poll_obs_health(self) -> None:
+        if not self._obs_connected or not self._obs_streaming or self._obs_health_inflight:
+            return
+        self._obs_health_inflight = True
+        self._run(
+            self.obs.get_health_snapshot,
+            self._on_obs_health,
+            self._on_obs_health_failed,
+        )
+
+    def _on_obs_health(self, result: object) -> None:
+        self._obs_health_inflight = False
+        if not self._obs_connected or not isinstance(result, tuple) or len(result) != 2:
+            return
+        status, stats = result
+        if not isinstance(status, ObsStreamStatus) or not isinstance(stats, ObsStats):
+            return
+        if not status.active:
+            self._obs_streaming = False
+            self._stop_obs_health()
+            return
+        now = time.monotonic()
+        health = compute_health(
+            status,
+            stats,
+            previous_bytes=self._obs_last_bytes,
+            previous_time=self._obs_last_time,
+            now=now,
+        )
+        self._obs_last_bytes = status.output_bytes
+        self._obs_last_time = now
+        self.obs_health_changed.emit(health)
+
+    def _on_obs_health_failed(self, message: str) -> None:
+        self._obs_health_inflight = False
+        self._obs_health_timer.stop()
+        self.obs_health_changed.emit(None)
+        self.obs_status_changed.emit(f"OBS 状态获取失败：{message}")
+
+    def refresh_obs_controls(self) -> None:
+        if not self._obs_connected or self._obs_control_inflight:
+            return
+        self._obs_control_inflight = True
+        self.obs_control_status.emit("正在读取 OBS 场景与音源…")
+
+        def done(result: object) -> None:
+            self._obs_control_inflight = False
+            if isinstance(result, tuple) and len(result) == 2:
+                scenes, inputs = result
+                if isinstance(scenes, ObsSceneState):
+                    self.obs_scene_state_changed.emit(scenes)
+                if isinstance(inputs, tuple):
+                    self.obs_inputs_changed.emit(inputs)
+            self.obs_control_status.emit("OBS 控制已同步")
+
+        def failed(message: str) -> None:
+            self._obs_control_inflight = False
+            self.obs_control_status.emit("OBS 控制同步失败")
+            self.warning.emit(f"读取 OBS 场景/音源失败：{message}")
+
+        self._run(self.obs.get_control_snapshot, done, failed)
+
+    def set_obs_scene(self, scene_name: str) -> None:
+        if not self._obs_connected:
+            self.error.emit("OBS 未连接，无法切换场景。")
+            return
+        self._run(
+            lambda: self.obs.set_current_program_scene(scene_name),
+            lambda _result: self.obs_current_scene_changed.emit(scene_name),
+            lambda message: self.error.emit(f"OBS 场景切换失败：{message}"),
+        )
+
+    def toggle_obs_mute(self, input_name: str) -> None:
+        if not self._obs_connected:
+            self.error.emit("OBS 未连接，无法切换静音。")
+            return
+        self._run(
+            lambda: self.obs.toggle_input_mute(input_name),
+            lambda _result: self.refresh_obs_controls(),
+            lambda message: self.error.emit(f"OBS 静音切换失败：{message}"),
+        )
+
     def _on_obs_stream_state(self, active: bool, state: str) -> None:
+        self._obs_streaming = active
         if active:
+            self._start_obs_health()
             self.obs_status_changed.emit("OBS 推流中")
             return
+        self._stop_obs_health()
         if not obs_state_is_stopped(state):
             return
         if not self.state.should_handle_obs_stop():
@@ -635,6 +926,8 @@ class AppController(QObject):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self._rank_timer.stop()
+        self._stop_obs_health()
         self.disconnect_danmaku()
         self.stop_obs_listener()
         with suppress(Exception):

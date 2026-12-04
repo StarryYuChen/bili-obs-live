@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .models import DanmakuKind, DanmakuMessage
+from .models import DanmakuKind, DanmakuMessage, OnlineRankEntry
 
 GUARD_NAMES = {1: "总督", 2: "提督", 3: "舰长"}
 
@@ -142,6 +142,83 @@ def _guard(command: dict[str, Any]) -> DanmakuMessage | None:
     )
 
 
+def _interact(command: dict[str, Any]) -> DanmakuMessage | None:
+    data = command.get("data")
+    if not isinstance(data, dict):
+        return None
+    uname = _text(data.get("uname"), 80)
+    uid = _as_int(data.get("uid"))
+    if not uname:
+        user_info = data.get("uinfo") or data.get("user_info")
+        if isinstance(user_info, dict):
+            base = user_info.get("base")
+            if isinstance(base, dict):
+                uname = _text(base.get("name"), 80)
+            uid = _as_int(user_info.get("uid"), uid) or uid
+    if not uname:
+        uname = "匿名用户"
+
+    medal = data.get("fans_medal") or data.get("medal_info") or data.get("medal")
+    badge_name = ""
+    badge_level = 0
+    if isinstance(medal, dict):
+        badge_name = _text(medal.get("medal_name") or medal.get("name"), 30)
+        badge_level = _as_int(medal.get("medal_level") or medal.get("level"))
+
+    action = {1: "进入直播间", 2: "关注了直播间", 3: "分享了直播间"}.get(
+        _as_int(data.get("msg_type")), "进入直播间"
+    )
+    return DanmakuMessage(
+        kind=DanmakuKind.INTERACT,
+        uname=uname,
+        text=action,
+        badge_name=badge_name,
+        badge_level=max(0, badge_level),
+        uid=uid,
+        timestamp=time.time(),
+    )
+
+
+def parse_online_rank_count(command: object) -> int | None:
+    if not isinstance(command, dict) or command.get("cmd") != "ONLINE_RANK_COUNT":
+        return None
+    data = command.get("data")
+    if not isinstance(data, dict):
+        return None
+    for key in ("count", "online_count", "onlineNum"):
+        if key in data:
+            value = _as_int(data.get(key), -1)
+            return value if value >= 0 else None
+    return None
+
+
+def parse_online_rank_v2(command: object) -> tuple[OnlineRankEntry, ...] | None:
+    if not isinstance(command, dict) or command.get("cmd") != "ONLINE_RANK_V2":
+        return None
+    data = command.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        return None
+    entries: list[OnlineRankEntry] = []
+    for item in data["list"]:
+        if not isinstance(item, dict):
+            continue
+        uname = _text(item.get("uname") or item.get("name"), 80)
+        if not uname:
+            continue
+        rank = _as_int(item.get("rank"), len(entries) + 1)
+        entries.append(
+            OnlineRankEntry(
+                rank=max(1, rank),
+                uid=_as_int(item.get("uid")),
+                uname=uname,
+                score=max(0, _as_int(item.get("score"))),
+                guard_level=max(0, _as_int(item.get("guard_level"))),
+            )
+        )
+    entries.sort(key=lambda entry: entry.rank)
+    return tuple(entries[:50])
+
+
 def parse_message(command: object) -> DanmakuMessage | None:
     if not isinstance(command, dict):
         return None
@@ -155,6 +232,8 @@ def parse_message(command: object) -> DanmakuMessage | None:
             return _super_chat(command)
         if cmd == "GUARD_BUY":
             return _guard(command)
+        if cmd in ("INTERACT_WORD", "INTERACT_WORD_V2"):
+            return _interact(command)
     except (KeyError, IndexError, TypeError, ValueError):
         return None
     return None

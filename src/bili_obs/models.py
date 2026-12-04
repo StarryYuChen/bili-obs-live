@@ -30,6 +30,8 @@ class AppSettings:
     stop_policy: StopPolicy = StopPolicy.ASK
     restore_obs_settings: bool = False
     auto_connect_danmaku: bool = True
+    minimize_to_tray: bool = True
+    overlay_show_entries: bool = False
     overlay_x: int | None = None
     overlay_y: int | None = None
     overlay_w: int = 520
@@ -100,6 +102,8 @@ class AppSettings:
             stop_policy=policy,
             restore_obs_settings=flag("restore_obs_settings", False),
             auto_connect_danmaku=flag("auto_connect_danmaku", True),
+            minimize_to_tray=flag("minimize_to_tray", True),
+            overlay_show_entries=flag("overlay_show_entries", False),
             overlay_x=overlay_x,
             overlay_y=overlay_y,
             overlay_w=overlay_w,
@@ -123,6 +127,8 @@ class AppSettings:
             "stop_policy": str(self.stop_policy),
             "restore_obs_settings": self.restore_obs_settings,
             "auto_connect_danmaku": self.auto_connect_danmaku,
+            "minimize_to_tray": self.minimize_to_tray,
+            "overlay_show_entries": self.overlay_show_entries,
             "overlay_x": self.overlay_x,
             "overlay_y": self.overlay_y,
             "overlay_w": self.overlay_w,
@@ -231,6 +237,40 @@ class ObsStreamSettings:
 class ObsStreamStatus:
     active: bool
     reconnecting: bool = False
+    output_bytes: int = 0
+    output_duration_ms: int = 0
+    output_skipped_frames: int = 0
+    output_total_frames: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class ObsStats:
+    active_fps: float = 0.0
+    cpu_usage: float = 0.0
+    output_skipped_frames: int = 0
+    output_total_frames: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class ObsHealth:
+    bitrate_kbps: float
+    fps: float
+    dropped_frames: int
+    drop_rate: float
+    duration_seconds: int
+
+
+@dataclass(slots=True, frozen=True)
+class ObsSceneState:
+    current: str
+    scenes: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class ObsInputState:
+    name: str
+    kind: str
+    muted: bool
 
 
 @dataclass(slots=True, frozen=True)

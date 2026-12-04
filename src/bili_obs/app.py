@@ -48,6 +48,7 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setStyleSheet(APP_QSS)
     app.setWindowIcon(_make_icon())
+    app.setQuitOnLastWindowClosed(False)
 
     setup_logging()
     controller = AppController()

@@ -9,6 +9,7 @@ class DanmakuKind(StrEnum):
     GIFT = "gift"
     SUPER_CHAT = "super_chat"
     GUARD = "guard"
+    INTERACT = "interact"
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,7 @@ class DanmakuMessage:
     is_paid: bool = False
     price: float = 0.0
     guard_level: int = 0
+    uid: int = 0
     timestamp: float = 0.0
 
     def __repr__(self) -> str:
@@ -40,6 +42,21 @@ class DanmakuConfig:
 
     def __repr__(self) -> str:
         return f"DanmakuConfig(room_id={self.room_id}, uid={self.uid}, cookies=***)"
+
+
+@dataclass(frozen=True, slots=True)
+class OnlineRankEntry:
+    rank: int
+    uid: int
+    uname: str
+    score: int
+    guard_level: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class OnlineRankSnapshot:
+    online_num: int
+    entries: tuple[OnlineRankEntry, ...]
 
 
 @dataclass(frozen=True, slots=True)

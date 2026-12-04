@@ -22,6 +22,8 @@ class ObsEventListener(QObject):
 
     connection_changed = Signal(bool, str)
     stream_state_changed = Signal(bool, str)
+    current_scene_changed = Signal(str)
+    input_mute_changed = Signal(str, bool)
 
     def __init__(self, host: str, port: int, password: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -61,10 +63,12 @@ class ObsEventListener(QObject):
                     host=self.host,
                     port=self.port,
                     password=self._password,
-                    subs=Subs.OUTPUTS,
+                    subs=Subs.OUTPUTS | Subs.SCENES | Subs.INPUTS,
                     timeout=5,
                 )
                 client.callback.register(self.on_stream_state_changed)
+                client.callback.register(self.on_current_program_scene_changed)
+                client.callback.register(self.on_input_mute_state_changed)
                 self._emit_connection(True, "")
                 logger.info("OBS 事件监听已连接")
                 while not self._stop.is_set():
@@ -93,6 +97,23 @@ class ObsEventListener(QObject):
             self.stream_state_changed.emit(active, state)
         except Exception:
             logger.warning("处理 OBS 推流状态事件失败")
+
+    def on_current_program_scene_changed(self, data: object) -> None:
+        try:
+            scene_name = str(getattr(data, "scene_name", "") or "")
+            if scene_name:
+                self.current_scene_changed.emit(scene_name)
+        except Exception:
+            logger.warning("处理 OBS 场景切换事件失败")
+
+    def on_input_mute_state_changed(self, data: object) -> None:
+        try:
+            input_name = str(getattr(data, "input_name", "") or "")
+            muted = bool(getattr(data, "input_muted", False))
+            if input_name:
+                self.input_mute_changed.emit(input_name, muted)
+        except Exception:
+            logger.warning("处理 OBS 静音事件失败")
 
 
 def obs_state_is_stopped(state: str) -> bool:

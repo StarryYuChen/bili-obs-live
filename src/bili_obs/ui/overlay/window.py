@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QSizeGrip,
     QTextBrowser,
     QToolButton,
@@ -176,6 +177,26 @@ class OverlayWindow(QWidget):
         self.text.document().setDocumentMargin(6)
         self.panel_layout.addWidget(self.text, 1)
 
+        self.composer = QFrame()
+        self.composer.setObjectName("OverlayComposer")
+        composer_layout = QHBoxLayout(self.composer)
+        composer_layout.setContentsMargins(8, 5, 8, 7)
+        composer_layout.setSpacing(6)
+        self.send_edit = QLineEdit()
+        self.send_edit.setMaxLength(20)
+        self.send_edit.setPlaceholderText("快捷弹幕…")
+        self.send_edit.returnPressed.connect(self._send_danmaku)
+        composer_layout.addWidget(self.send_edit, 1)
+        self.send_btn = QToolButton()
+        self.send_btn.setText("发送")
+        self.send_btn.clicked.connect(self._send_danmaku)
+        composer_layout.addWidget(self.send_btn)
+        self.send_status = QLabel("")
+        self.send_status.setObjectName("TinyMuted")
+        self.send_status.setMaximumWidth(90)
+        composer_layout.addWidget(self.send_status)
+        self.panel_layout.addWidget(self.composer)
+
         self.grip = QSizeGrip(self.panel)
         self.grip.setFixedSize(16, 16)
         self.grip.setToolTip("拖动调整大小")
@@ -184,6 +205,7 @@ class OverlayWindow(QWidget):
         self.hotkey = GlobalHotkey(self)
         self.hotkey.triggered.connect(self._on_hotkey)
         self.hotkey.registration_failed.connect(self._on_hotkey_failed)
+        self.controller.danmaku_send_result.connect(self._on_send_result)
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -332,6 +354,7 @@ class OverlayWindow(QWidget):
         was_visible = self.isVisible()
         self._locked = locked
         self.header.setVisible(not locked)
+        self.composer.setVisible(not locked)
         self.grip.setVisible(not locked)
         self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, locked)
         self._apply_panel_style()
@@ -388,6 +411,8 @@ class OverlayWindow(QWidget):
             line = self._super_chat_html(message)
         elif message.kind is DanmakuKind.GUARD:
             line = self._guard_html(message)
+        elif message.kind is DanmakuKind.INTERACT:
+            line = self._interact_html(message)
         else:
             return
         self.text.append(line)
@@ -438,6 +463,27 @@ class OverlayWindow(QWidget):
             f"<span style='color:#c084fc;'>【上舰】</span>"
             f"{self._name(message.uname)} 开通了 {guard}{count}"
         )
+
+    def _interact_html(self, message: DanmakuMessage) -> str:
+        action = html.escape(message.text, quote=False)
+        return (
+            f"<span style='color:#38bdf8;'>【进房】</span>"
+            f"{self._badge(message)}{self._name(message.uname)} {action}"
+        )
+
+    def _send_danmaku(self) -> None:
+        text = self.send_edit.text().strip()
+        if not text:
+            return
+        self.send_btn.setEnabled(False)
+        self.send_status.setText("发送中…")
+        self.controller.send_danmaku(text)
+
+    def _on_send_result(self, ok: bool, message: str) -> None:
+        self.send_btn.setEnabled(True)
+        self.send_status.setText("已发送" if ok else message)
+        if ok:
+            self.send_edit.clear()
 
     # ------------------------------------------------------------ connection
     def _toggle_connection(self) -> None:

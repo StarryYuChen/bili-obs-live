@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -8,9 +9,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -19,7 +22,9 @@ from ..models import LivePhase
 from ..session.controller import AppController
 from .overlay.window import OverlayWindow
 from .pages.live_page import LivePage
+from .pages.obs_page import ObsPage
 from .pages.settings_page import SettingsPage
+from .pages.viewer_page import ViewerPage
 
 
 class MainWindow(QMainWindow):
@@ -28,7 +33,11 @@ class MainWindow(QMainWindow):
         self.controller = controller
         self._allow_close = False
         self._pending_close = False
+        self._force_exit = False
         self._services_shutdown = False
+        self._tray_notice_shown = False
+        self._tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+        self.tray_icon: QSystemTrayIcon | None = None
 
         self.setWindowTitle("BiliOBSLive - B 站直播与 OBS 联动")
         self.setWindowIcon(QApplication.windowIcon())
@@ -47,8 +56,12 @@ class MainWindow(QMainWindow):
         self.overlay = OverlayWindow(controller)
         self.stack = QStackedWidget()
         self.live_page = LivePage(controller)
+        self.viewer_page = ViewerPage(controller)
+        self.obs_page = ObsPage(controller)
         self.settings_page = SettingsPage(controller, self.overlay)
         self.stack.addWidget(self.live_page)
+        self.stack.addWidget(self.viewer_page)
+        self.stack.addWidget(self.obs_page)
         self.stack.addWidget(self.settings_page)
         layout.addWidget(self.stack, 1)
 
@@ -56,12 +69,14 @@ class MainWindow(QMainWindow):
 
         self.controller.phase_changed.connect(self._on_phase_for_close)
         self.controller.phase_changed.connect(self._on_phase_overlay)
+        self.controller.phase_changed.connect(self._on_phase_indicator)
         self.controller.error.connect(self._on_error_for_close)
         self.controller.obs_connection_changed.connect(self._on_obs_connection)
         self.controller.danmaku_message.connect(self.overlay.append_message)
         self.controller.danmaku_status.connect(self.overlay.set_status)
         self.controller.danmaku_connected.connect(self.overlay.set_connected)
         QApplication.instance().aboutToQuit.connect(self._shutdown_services)
+        self._setup_tray()
         if controller.settings.overlay_visible:
             self.overlay.show_overlay()
 
@@ -83,7 +98,7 @@ class MainWindow(QMainWindow):
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
-        for index, text in enumerate(("直播控制", "设置")):
+        for index, text in enumerate(("直播控制", "观众", "OBS 遥控", "设置")):
             button = QPushButton(text)
             button.setObjectName("SidebarButton")
             button.setCheckable(True)
@@ -105,16 +120,146 @@ class MainWindow(QMainWindow):
         self.account_indicator.setStyleSheet("color: #9ca3af;")
         layout.addWidget(self.account_indicator)
 
-        version = QLabel("阶段 3 · v0.3.0")
+        version = QLabel("v0.4.0")
         version.setObjectName("BrandSub")
         layout.addWidget(version)
 
         self.controller.account_changed.connect(self._on_account_indicator)
-        self.controller.phase_changed.connect(self._on_phase_indicator)
         return sidebar
+
+    def _setup_tray(self) -> None:
+        if not self._tray_available:
+            return
+        tray = QSystemTrayIcon(QApplication.windowIcon(), self)
+        tray.setToolTip("BiliOBSLive")
+        menu = QMenu(self)
+        self.tray_toggle_main = QAction("隐藏主窗口", self)
+        self.tray_toggle_main.triggered.connect(self._toggle_main)
+        menu.addAction(self.tray_toggle_main)
+
+        self.tray_toggle_overlay = QAction("显示弹幕悬浮窗", self)
+        self.tray_toggle_overlay.triggered.connect(self._toggle_overlay)
+        menu.addAction(self.tray_toggle_overlay)
+
+        self.tray_toggle_lock = QAction("锁定悬浮窗（鼠标穿透）", self)
+        self.tray_toggle_lock.triggered.connect(self._toggle_overlay_lock)
+        menu.addAction(self.tray_toggle_lock)
+
+        menu.addSeparator()
+        self.tray_stop_live = QAction("停止直播", self)
+        self.tray_stop_live.triggered.connect(self._stop_live_from_tray)
+        menu.addAction(self.tray_stop_live)
+
+        menu.addSeparator()
+        quit_action = QAction("彻底退出", self)
+        quit_action.triggered.connect(self._request_quit)
+        menu.addAction(quit_action)
+
+        menu.aboutToShow.connect(self._refresh_tray_menu)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray_icon = tray
+
+    def _refresh_tray_menu(self) -> None:
+        visible = self.isVisible() and not self.isMinimized()
+        self.tray_toggle_main.setText("隐藏主窗口" if visible else "显示主窗口")
+        self.tray_toggle_overlay.setText(
+            "隐藏弹幕悬浮窗" if self.overlay.isVisible() else "显示弹幕悬浮窗"
+        )
+        self.tray_toggle_lock.setText(
+            "解锁悬浮窗（可交互）" if self.overlay.is_locked else "锁定悬浮窗（鼠标穿透）"
+        )
+        self.tray_stop_live.setEnabled(self.controller.is_live)
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._show_main()
 
     def _show_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
+
+    def _show_main(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _toggle_main(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self._show_main()
+
+    def _toggle_overlay(self) -> None:
+        if self.overlay.isVisible():
+            self.overlay.hide_overlay()
+        else:
+            self.overlay.show_overlay()
+
+    def _toggle_overlay_lock(self) -> None:
+        self.overlay.set_locked(not self.overlay.is_locked)
+
+    def _hide_if_minimized(self) -> None:
+        if (
+            self.isMinimized()
+            and self.controller.settings.minimize_to_tray
+            and self._tray_available
+            and not self._force_exit
+        ):
+            self._hide_to_tray()
+
+    def _hide_to_tray(self) -> None:
+        if not self._tray_available:
+            return
+        self.hide()
+        if self.tray_icon is not None and not self._tray_notice_shown:
+            self.tray_icon.showMessage(
+                "BiliOBSLive",
+                "已最小化到系统托盘，双击托盘图标恢复。",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+            self._tray_notice_shown = True
+
+    def _stop_live_from_tray(self) -> None:
+        if self.controller.is_live:
+            self.controller.stop_live()
+            if self.tray_icon is not None:
+                self.tray_icon.showMessage(
+                    "BiliOBSLive",
+                    "正在关闭 B 站直播间…",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    2000,
+                )
+
+    def _request_quit(self) -> None:
+        if self._pending_close:
+            return
+        if self.controller.phase in (LivePhase.STARTING, LivePhase.STOPPING):
+            QMessageBox.information(self, "请稍候", "正在执行开播或下播操作，请稍后再退出。")
+            return
+        if self.controller.is_live:
+            box = QMessageBox(self)
+            box.setWindowTitle("彻底退出")
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText("正在直播，退出程序会停止 B 站直播。")
+            box.setInformativeText("确定要停止直播并彻底退出吗？")
+            yes = box.addButton("停止直播并退出", QMessageBox.ButtonRole.AcceptRole)
+            no = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(no)
+            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            box.exec()
+            if box.clickedButton() is not yes:
+                return
+            self._force_exit = True
+            self._pending_close = True
+            self.controller.stop_live()
+            return
+        self._force_exit = True
+        self.close()
 
     def _on_account_indicator(self, account: object) -> None:
         if account is None:
@@ -149,34 +294,66 @@ class MainWindow(QMainWindow):
         if phase == str(LivePhase.LIVE) and self.controller.settings.overlay_auto_show:
             self.overlay.show_overlay()
 
-    def _shutdown_services(self) -> None:
-        if self._services_shutdown:
-            return
-        self._services_shutdown = True
-        self.overlay.shutdown()
-        self.controller.shutdown()
-
     def _on_phase_for_close(self, phase: str, _detail: str) -> None:
         if not self._pending_close:
             return
-        if phase == str(LivePhase.IDLE) or phase == str(LivePhase.LOGGED_OUT):
+        if phase in (str(LivePhase.IDLE), str(LivePhase.LOGGED_OUT)):
             self._pending_close = False
             QTimer.singleShot(0, self.close)
         elif phase == str(LivePhase.LIVE):
             self._pending_close = False
+            self._force_exit = False
 
     def _on_error_for_close(self, _message: str) -> None:
         if self._pending_close:
             self._pending_close = False
+            self._force_exit = False
+
+    def _shutdown_services(self) -> None:
+        if self._services_shutdown:
+            return
+        self._services_shutdown = True
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+            self.tray_icon.setContextMenu(None)
+            self.tray_icon = None
+        self.overlay.shutdown()
+        self.controller.shutdown()
+
+    def _finalize_close(self) -> None:
+        self._allow_close = True
+        self._shutdown_services()
+        QApplication.quit()
+
+    def changeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and self.isMinimized()
+            and self.controller.settings.minimize_to_tray
+            and self._tray_available
+            and not self._force_exit
+        ):
+            QTimer.singleShot(150, self._hide_if_minimized)
 
     def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
         if self._allow_close:
             self._shutdown_services()
+            QApplication.quit()
             event.accept()
             return
 
         if self._pending_close:
             event.ignore()
+            return
+
+        if (
+            not self._force_exit
+            and self.controller.settings.minimize_to_tray
+            and self._tray_available
+        ):
+            event.ignore()
+            self._hide_to_tray()
             return
 
         if self.controller.is_live:
@@ -191,6 +368,7 @@ class MainWindow(QMainWindow):
             box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
             box.exec()
             if box.clickedButton() is yes:
+                self._force_exit = True
                 self._pending_close = True
                 self.controller.stop_live()
                 event.ignore()
@@ -203,6 +381,6 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
-        self._allow_close = True
-        self._shutdown_services()
+        self._force_exit = True
+        self._finalize_close()
         event.accept()
