@@ -267,6 +267,40 @@ class LiveService:
         page: int = 1,
         page_size: int = 50,
     ) -> OnlineRankSnapshot:
+        try:
+            snapshot = self._fetch_online_gold_rank(room_id, ruid, page=page, page_size=page_size)
+        except BiliAPIError:
+            snapshot = None
+        if snapshot is not None and (snapshot.entries or snapshot.online_num > 0):
+            return snapshot
+
+        # The rank endpoint needs the streamer's UID, not necessarily the
+        # logged-in viewer UID. Resolve it from the room when the first request
+        # was rejected or returned an empty board.
+        try:
+            info = self.get_room_info(room_id)
+            anchor_uid = _safe_int(info.get("uid"))
+        except BiliAPIError:
+            anchor_uid = 0
+        if anchor_uid and str(anchor_uid) != str(ruid):
+            try:
+                retried = self._fetch_online_gold_rank(
+                    room_id, anchor_uid, page=page, page_size=page_size
+                )
+                if retried.entries or retried.online_num > 0:
+                    return retried
+            except BiliAPIError:
+                pass
+        return snapshot or OnlineRankSnapshot(online_num=0, entries=())
+
+    def _fetch_online_gold_rank(
+        self,
+        room_id: str | int,
+        ruid: str | int,
+        *,
+        page: int,
+        page_size: int,
+    ) -> OnlineRankSnapshot:
         data = self.client.get_json(
             ONLINE_GOLD_RANK_URL,
             params={

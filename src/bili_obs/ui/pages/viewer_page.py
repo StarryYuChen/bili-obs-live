@@ -63,6 +63,9 @@ class ViewerPage(QWidget):
         rank_title = QLabel("高能榜")
         rank_title.setObjectName("SectionTitle")
         rank_layout.addWidget(rank_title)
+        self.rank_status = QLabel("暂无数据，开播或连接弹幕后自动刷新")
+        self.rank_status.setObjectName("TinyMuted")
+        rank_layout.addWidget(self.rank_status)
         self.rank_table = QTableWidget(0, 3)
         self.rank_table.setHorizontalHeaderLabels(["排名", "昵称", "贡献值"])
         self.rank_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -114,6 +117,11 @@ class ViewerPage(QWidget):
             return
         self._entries = list(value.entries[:50])
         self._set_count(value.online_num)
+        self.rank_status.setText(
+            f"高能榜 {len(self._entries)} 人 · 在线 {value.online_num}"
+            if self._entries
+            else "暂无高能榜条目（直播间未开播或当前无贡献用户）"
+        )
         self.rank_table.setRowCount(len(self._entries))
         for row, entry in enumerate(self._entries):
             self.rank_table.setItem(row, 0, QTableWidgetItem(str(entry.rank)))
@@ -131,3 +139,7 @@ class ViewerPage(QWidget):
     def _on_refresh_state(self, busy: bool, message: str) -> None:
         self.refresh_btn.setEnabled(not busy)
         self.refresh_status.setText(message or ("自动刷新：每 50 秒" if not busy else "正在刷新…"))
+        if busy:
+            self.rank_status.setText("正在读取高能榜…")
+        elif message and "失败" in message:
+            self.rank_status.setText(message)

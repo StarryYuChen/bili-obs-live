@@ -25,6 +25,7 @@ class DanmakuMessage:
     price: float = 0.0
     guard_level: int = 0
     uid: int = 0
+    total_coin: float = 0.0
     timestamp: float = 0.0
 
     def __repr__(self) -> str:

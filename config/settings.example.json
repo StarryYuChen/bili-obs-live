@@ -18,6 +18,8 @@
   "mic_llm_model": "",
   "last_mic_device": "",
   "last_obs_mic_source": "",
+  "mic_hotkey": "Ctrl+Shift+M",
+  "mic_hotkey_enabled": true,
   "overlay_x": null,
   "overlay_y": null,
   "overlay_w": 520,

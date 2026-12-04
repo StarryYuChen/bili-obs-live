@@ -40,6 +40,8 @@ class AppSettings:
     mic_llm_model: str = ""
     last_mic_device: str = ""
     last_obs_mic_source: str = ""
+    mic_hotkey: str = "Ctrl+Shift+M"
+    mic_hotkey_enabled: bool = True
     overlay_x: int | None = None
     overlay_y: int | None = None
     overlay_w: int = 520
@@ -120,6 +122,8 @@ class AppSettings:
             mic_llm_model=text("mic_llm_model"),
             last_mic_device=text("last_mic_device"),
             last_obs_mic_source=text("last_obs_mic_source"),
+            mic_hotkey=text("mic_hotkey", "Ctrl+Shift+M") or "Ctrl+Shift+M",
+            mic_hotkey_enabled=flag("mic_hotkey_enabled", True),
             overlay_x=overlay_x,
             overlay_y=overlay_y,
             overlay_w=overlay_w,
@@ -153,6 +157,8 @@ class AppSettings:
             "mic_llm_model": self.mic_llm_model,
             "last_mic_device": self.last_mic_device,
             "last_obs_mic_source": self.last_obs_mic_source,
+            "mic_hotkey": self.mic_hotkey,
+            "mic_hotkey_enabled": self.mic_hotkey_enabled,
             "overlay_x": self.overlay_x,
             "overlay_y": self.overlay_y,
             "overlay_w": self.overlay_w,

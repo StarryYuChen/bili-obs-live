@@ -135,7 +135,7 @@ class MainWindow(QMainWindow):
         self.account_indicator.setStyleSheet("color: #9ca3af;")
         layout.addWidget(self.account_indicator)
 
-        version = QLabel("v0.5.0")
+        version = QLabel("v0.5.1")
         version.setObjectName("BrandSub")
         layout.addWidget(version)
 

@@ -31,6 +31,7 @@ from ..danmaku.models import (
     OnlineRankSnapshot,
 )
 from ..errors import BiliError, ObsError
+from ..hotkeys import DEFAULT_MIC_HOTKEY, MIC_HOTKEY_ID, GlobalHotkey, validate_sequence
 from ..models import (
     Account,
     AreaGroup,
@@ -102,6 +103,7 @@ class AppController(QObject):
     achievement_overlay_status = Signal(bool, str)
     mic_apply_finished = Signal(bool, str)
     mic_llm_finished = Signal(object, str)
+    mic_hotkey_status = Signal(bool, str)
     settings_changed = Signal()
     shutdown_ready = Signal()
 
@@ -186,6 +188,15 @@ class AppController(QObject):
         self._mic_mute_timer.setInterval(300_000)
         self._mic_mute_timer.timeout.connect(self._on_mic_muted_long_enough)
         self._obs_audio_inputs: tuple[ObsInputState, ...] = ()
+        self._mic_hotkey = GlobalHotkey(
+            self,
+            sequence=self.settings.mic_hotkey or DEFAULT_MIC_HOTKEY,
+            hotkey_id=MIC_HOTKEY_ID,
+        )
+        self._mic_hotkey.triggered.connect(self.toggle_target_mic)
+        self._mic_hotkey.registration_failed.connect(
+            lambda message: self.mic_hotkey_status.emit(False, message)
+        )
         self._stats_checkpoint_timer = QTimer(self)
         self._stats_checkpoint_timer.setInterval(60_000)
         self._stats_checkpoint_timer.timeout.connect(self._checkpoint_stats)
@@ -214,6 +225,7 @@ class AppController(QObject):
 
     def initialize(self) -> None:
         self.start_achievement_server()
+        self.start_mic_hotkey()
         self._run(self.auth.restore_session, self._on_restored, self._on_restore_failed)
 
     def _on_restored(self, result: tuple[Account | None, str]) -> None:
@@ -1295,6 +1307,47 @@ class AppController(QObject):
             lambda message: self.error.emit(f"OBS 静音切换失败：{message}"),
         )
 
+    def start_mic_hotkey(self) -> None:
+        if not self.settings.mic_hotkey_enabled:
+            self.mic_hotkey_status.emit(False, "快捷闭麦快捷键已关闭")
+            return
+        if self._mic_hotkey.registered:
+            self.mic_hotkey_status.emit(True, self._mic_hotkey.display)
+            return
+        if self._mic_hotkey.start():
+            self.mic_hotkey_status.emit(True, self._mic_hotkey.display)
+        else:
+            self.mic_hotkey_status.emit(False, "快捷键注册失败")
+
+    def set_mic_hotkey(self, sequence: str, enabled: bool) -> None:
+        cleaned = sequence.strip() or DEFAULT_MIC_HOTKEY
+        try:
+            validate_sequence(cleaned)
+        except ValueError as exc:
+            self.mic_hotkey_status.emit(False, str(exc))
+            return
+        self._mic_hotkey.stop()
+        self.settings.mic_hotkey = cleaned
+        self.settings.mic_hotkey_enabled = bool(enabled)
+        self.settings_store.save()
+        self._mic_hotkey.set_sequence(self.settings.mic_hotkey)
+        self.start_mic_hotkey()
+
+    def toggle_target_mic(self) -> None:
+        if not self._obs_connected:
+            self.warning.emit("OBS 未连接，快捷闭麦不可用。")
+            return
+        target = self.settings.last_obs_mic_source
+        if not target:
+            for item in self._obs_audio_inputs:
+                if self._looks_like_microphone(item.name):
+                    target = item.name
+                    break
+        if not target:
+            self.warning.emit("未找到 OBS 麦克风源，请先在麦克风调音页选择。")
+            return
+        self.toggle_obs_mute(target)
+
     def _on_obs_stream_state(self, active: bool, state: str) -> None:
         self._obs_streaming = active
         if active:
@@ -1334,6 +1387,7 @@ class AppController(QObject):
         self._stats_checkpoint_timer.stop()
         self._silent_timer.stop()
         self._mic_mute_timer.stop()
+        self._mic_hotkey.stop()
         self._stop_obs_health()
         self.stop_achievement_server()
         self.disconnect_danmaku()

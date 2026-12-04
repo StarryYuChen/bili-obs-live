@@ -35,6 +35,9 @@
 - 21 个 Steam 风格成就：本地桌面弹窗 + OBS 透明 SSE 挂件 + 成就陈列墙
 - 15 秒麦克风声学体检：纯 numpy DSP、离线调音处方、A/B 试听、OBS 原生滤镜链
 - 可选 OpenAI 兼容 API 补充诊断（只发送小型声学 JSON，不上传音频）
+- 自定义全局快捷闭麦（默认 `Ctrl+Shift+M`，可在设置页录制修改）
+- 兼容 `SEND_GIFT_V2` / `INTERACT_WORD_V2` Protobuf 事件，礼物付费状态和进房昵称更准确
+- 高能榜自动解析直播间主播 UID，账号 UID 不匹配时自动重试
 - 本地 Mock 弹幕演示
 - PyInstaller onedir 绿色版与 WiX v5 标准 `.msi`
 
@@ -127,6 +130,7 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 - 窗口位置、尺寸、透明度、字号、锁定状态会持久化；
 - 设置页提供“重置窗口位置”和全局快捷键开关。
 - 解锁状态下底部显示快捷弹幕输入栏；锁定穿透后自动隐藏，保持画面干净。
+- 设置页支持自定义「快捷闭麦」全局快捷键，默认 `Ctrl+Shift+M`，使用 `RegisterHotKey`，不安装底层键盘钩子。
 
 ## 系统托盘与窗口行为
 
@@ -195,6 +199,14 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 - 首次写入前把目标音源原有 `[BiliOBS]` 滤镜快照保存到 `data/obs_filter_backups.json`；
 - 界面提供「移除/还原 BiliOBS 调音滤镜」，绝不删除用户其他滤镜。
 
+## v0.5.1 修复
+
+- 礼物付费状态不再只依赖 `coin_type`：支持 `SEND_GIFT_V2` Protobuf，并在缺少币种时用 `total_coin` / `price` 兜底；
+- 进房昵称支持 `INTERACT_WORD_V2` Protobuf，并兼容 JSON 中字符串形式的 `uinfo`；
+- 高能榜请求遇到账号 UID 与主播 UID 不一致时，通过 `get_info` 自动取主播 UID 重试；
+- 设置页新增可自定义快捷闭麦，使用 Windows `RegisterHotKey`；
+- AI 调音 API Key 明示保存状态，持久化到 `secrets.json` 并加入脱敏。
+
 ## OBS 推流健康度与遥控
 
 仅使用 OBS WebSocket 5.x，不内嵌 FFmpeg/libobs：
@@ -243,7 +255,7 @@ build_msi.bat
 产物：
 
 ```text
-release\BiliOBSLive-0.5.0-x64.msi
+release\BiliOBSLive-0.5.1-x64.msi
 dist\BiliOBSLive\
 ```
 
@@ -267,7 +279,7 @@ MSI 安装目录为 `C:\Program Files\BiliOBSLive`，自动创建桌面/开始�
 .\.venv\Scripts\python.exe -m ruff format --check src main.py tests tools
 ```
 
-当前共 88 个测试，覆盖登录、签名、开播/下播、OBS 状态机/健康度/场景/静音/滤镜、WBI、消息解析、弹幕发送、观众高能榜、统计库/复盘、成就引擎、SSE 推送、DSP/调音处方/滤镜备份还原、托盘设置、路径隔离和图标生成。
+当前共 96 个测试，覆盖登录、签名、开播/下播、OBS 状态机/健康度/场景/静音/滤镜、WBI、SEND_GIFT_V2/INTERACT_WORD_V2 Protobuf、高能榜 UID 回退、弹幕发送、观众高能榜、统计库/复盘、成就引擎、SSE 推送、DSP/调音处方/滤镜备份还原、可配置快捷键、API Key 持久化、托盘设置、路径隔离和图标生成。
 
 ## 项目结构
 

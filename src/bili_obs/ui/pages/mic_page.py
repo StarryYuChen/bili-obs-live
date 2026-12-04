@@ -104,6 +104,7 @@ class MicTuningPage(QWidget):
         refresh2 = make_button("刷新 OBS 音源")
         refresh2.clicked.connect(self.controller.refresh_obs_controls)
         row2.addWidget(refresh2)
+        self.source_combo.currentTextChanged.connect(self._save_source_selection)
         form.addRow("OBS 麦克风源", row2)
         self.style_combo = QComboBox()
         self.style_combo.addItems(["电台磁性", "清晰解说", "温和聊天", "游戏防爆麦"])
@@ -201,7 +202,7 @@ class MicTuningPage(QWidget):
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText(
-            "已保存（留空则不修改）"
+            "已保存到 secrets.json（留空不改）"
             if self.controller.llm_api_key
             else "API Key（仅保存到 secrets.json）"
         )
@@ -256,6 +257,12 @@ class MicTuningPage(QWidget):
         index = self.source_combo.findText(current or self.controller.settings.last_obs_mic_source)
         if index >= 0:
             self.source_combo.setCurrentIndex(index)
+
+    def _save_source_selection(self, _text: str) -> None:
+        device = self.device_combo.currentText()
+        source = self.source_combo.currentText()
+        if source:
+            self.controller.set_mic_selection(device, source)
 
     def _start_recording(self) -> None:
         index = self.device_combo.currentData()
@@ -366,7 +373,12 @@ class MicTuningPage(QWidget):
             api_key=key,
         )
         self.key_edit.clear()
-        self.apply_status.setText("AI 设置已保存")
+        self.key_edit.setPlaceholderText(
+            "已保存到 secrets.json（留空不改）"
+            if self.controller.llm_api_key
+            else "API Key（仅保存到 secrets.json）"
+        )
+        self.apply_status.setText("AI 设置已保存，API Key 已脱敏存储" if key else "AI 设置已保存")
 
     def _apply(self) -> None:
         if self._prescription is None:

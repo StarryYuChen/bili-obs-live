@@ -47,7 +47,12 @@ class LiveSessionTracker:
             self.last_message_at = now
         elif message.kind is DanmakuKind.GIFT:
             self.gift_count += message.gift_count
-            self.gift_value += max(0.0, message.price) * message.gift_count
+            self.gift_value += max(
+                0.0,
+                message.total_coin
+                if message.total_coin > 0
+                else message.price * message.gift_count,
+            )
         elif message.kind is DanmakuKind.SUPER_CHAT:
             self.sc_count += 1
             self.sc_value += max(0.0, message.price)

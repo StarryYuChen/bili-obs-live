@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -57,6 +58,7 @@ class SettingsPage(QWidget):
 
         root.addWidget(self._build_obs_card())
         root.addWidget(self._build_ai_card())
+        root.addWidget(self._build_mic_hotkey_card())
         root.addWidget(self._build_policy_card())
         root.addWidget(self._build_window_card())
         root.addWidget(self._build_overlay_card())
@@ -64,6 +66,7 @@ class SettingsPage(QWidget):
         scroll.setWidget(content)
 
         self.controller.obs_test_result.connect(self._on_test_result)
+        self.controller.mic_hotkey_status.connect(self._on_mic_hotkey_status)
         if self.overlay is not None:
             self.overlay.visibility_changed.connect(self._on_overlay_visibility)
             self.overlay.locked_changed.connect(self._on_overlay_locked)
@@ -182,6 +185,9 @@ class SettingsPage(QWidget):
         self.ai_key_edit.setPlaceholderText("API Key 仅保存到 secrets.json，留空不修改")
         form.addRow("API Key", self.ai_key_edit)
         layout.addLayout(form)
+        self.ai_key_status = QLabel("")
+        self.ai_key_status.setObjectName("TinyMuted")
+        layout.addWidget(self.ai_key_status)
         row = QHBoxLayout()
         hint = QLabel("只发送几百字节的声学 JSON + 目标风格，绝不上传原始音频。")
         hint.setObjectName("TinyMuted")
@@ -191,6 +197,35 @@ class SettingsPage(QWidget):
         save.clicked.connect(self._save_ai)
         row.addWidget(save)
         layout.addLayout(row)
+        return card
+
+    def _build_mic_hotkey_card(self) -> Card:
+        card = Card()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(10)
+        title = QLabel("快捷闭麦")
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+        row = QHBoxLayout()
+        self.mic_hotkey_check = QCheckBox("启用全局快捷闭麦")
+        row.addWidget(self.mic_hotkey_check)
+        self.mic_hotkey_edit = QKeySequenceEdit()
+        self.mic_hotkey_edit.setMaximumSequenceLength(1)
+        row.addWidget(self.mic_hotkey_edit, 1)
+        save = make_button("保存快捷键", "Primary")
+        save.clicked.connect(self._save_mic_hotkey)
+        row.addWidget(save)
+        layout.addLayout(row)
+        self.mic_hotkey_status = QLabel("")
+        self.mic_hotkey_status.setObjectName("TinyMuted")
+        layout.addWidget(self.mic_hotkey_status)
+        hint = QLabel(
+            "快捷键会切换 OBS 中选定的麦克风源静音；使用 Windows RegisterHotKey，不安装键盘钩子。"
+        )
+        hint.setObjectName("TinyMuted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         return card
 
     def _build_window_card(self) -> Card:
@@ -297,6 +332,14 @@ class SettingsPage(QWidget):
         self.ai_enabled_check.setChecked(settings.mic_llm_enabled)
         self.ai_base_edit.setText(settings.mic_llm_base_url)
         self.ai_model_edit.setText(settings.mic_llm_model)
+        if self.controller.llm_api_key:
+            self.ai_key_edit.setPlaceholderText("已保存到 secrets.json，留空不修改")
+            self.ai_key_status.setText("API Key 已保存到 secrets.json（不会在界面中显示）")
+        else:
+            self.ai_key_edit.setPlaceholderText("API Key 仅保存到 secrets.json")
+            self.ai_key_status.setText("尚未保存 API Key")
+        self.mic_hotkey_check.setChecked(settings.mic_hotkey_enabled)
+        self.mic_hotkey_edit.setKeySequence(settings.mic_hotkey)
 
         self.opacity_slider.blockSignals(True)
         self.opacity_slider.setValue(settings.overlay_opacity)
@@ -364,6 +407,17 @@ class SettingsPage(QWidget):
         self.controller.save_obs_settings(host, self.port_spin.value(), self.password_edit.text())
         QMessageBox.information(self, "已保存", "OBS 设置已保存。")
 
+    def _save_mic_hotkey(self) -> None:
+        sequence = self.mic_hotkey_edit.keySequence().toString()
+        self.controller.set_mic_hotkey(sequence, self.mic_hotkey_check.isChecked())
+
+    def _on_mic_hotkey_status(self, ok: bool, message: str) -> None:
+        self.mic_hotkey_status.setText(
+            f"{'已启用' if ok else '未启用'}：{message}"
+            if message
+            else ("已启用" if ok else "未启用")
+        )
+
     def _save_ai(self) -> None:
         key = self.ai_key_edit.text().strip() or self.controller.llm_api_key
         self.controller.set_llm_config(
@@ -373,6 +427,11 @@ class SettingsPage(QWidget):
             api_key=key,
         )
         self.ai_key_edit.clear()
+        if key:
+            self.ai_key_edit.setPlaceholderText("已保存到 secrets.json，留空不修改")
+            self.ai_key_status.setText("API Key 已保存到 secrets.json（不会在界面中显示）")
+        else:
+            self.ai_key_status.setText("未填写 API Key")
         QMessageBox.information(self, "已保存", "AI 调音设置已保存。")
 
     def _save_policy(self) -> None:

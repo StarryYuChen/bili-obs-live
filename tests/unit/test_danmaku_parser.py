@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+
 from bili_obs.danmaku.models import DanmakuKind
 from bili_obs.danmaku.parser import (
     parse_message,
@@ -148,6 +150,68 @@ def test_parse_online_count_and_rank_snapshot() -> None:
     assert [entry.uname for entry in entries] == ["A", "B"]
     assert entries[0].score == 100
     assert entries[1].guard_level == 3
+
+
+def varint(value: int) -> bytes:
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def field_bytes(number: int, value: bytes) -> bytes:
+    return varint(number << 3 | 2) + varint(len(value)) + value
+
+
+def field_int(number: int, value: int) -> bytes:
+    return varint(number << 3) + varint(value)
+
+
+def test_parse_interact_word_v2_protobuf() -> None:
+    medal = field_int(2, 3) + field_bytes(3, "新粉".encode())
+    user = field_int(1, 123) + field_bytes(2, field_bytes(1, "新观众".encode()))
+    pb = field_int(1, 123) + field_bytes(2, "新观众".encode()) + field_int(5, 1)
+    pb += field_bytes(9, medal) + field_bytes(22, user)
+    message = parse_message(
+        {"cmd": "INTERACT_WORD_V2", "data": {"pb": base64.b64encode(pb).decode()}}
+    )
+    assert message is not None
+    assert message.kind is DanmakuKind.INTERACT
+    assert message.uname == "新观众"
+    assert message.uid == 123
+    assert message.badge_name == "新粉"
+    assert message.badge_level == 3
+    assert message.text == "进入直播间"
+
+
+def test_parse_send_gift_v2_protobuf_marks_gold_paid() -> None:
+    gift = (
+        field_int(1, 1)
+        + field_bytes(2, "礼物".encode())
+        + field_int(3, 2)
+        + field_int(5, 100)
+        + field_int(6, 200)
+        + field_bytes(8, b"gold")
+    )
+    pb = field_int(1, 456) + field_bytes(2, "老板".encode()) + field_bytes(10, gift)
+    message = parse_message({"cmd": "SEND_GIFT_V2", "data": {"pb": base64.b64encode(pb).decode()}})
+    assert message is not None
+    assert message.kind is DanmakuKind.GIFT
+    assert message.uname == "老板"
+    assert message.gift_name == "礼物"
+    assert message.gift_count == 2
+    assert message.is_paid is True
+    assert message.total_coin == 200
+
+
+def test_send_gift_price_without_coin_type_is_paid() -> None:
+    message = parse_message(
+        {"cmd": "SEND_GIFT", "data": {"uname": "老板", "giftName": "礼物", "num": 2, "price": 100}}
+    )
+    assert message is not None
+    assert message.is_paid is True
 
 
 def test_ignore_pk_and_unknown_events() -> None:

@@ -187,6 +187,35 @@ def test_send_danmaku_maps_frequency_error() -> None:
     assert "过快" in str(exc.value)
 
 
+def test_get_online_gold_rank_retries_with_room_anchor() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/get_info"):
+            calls.append("info")
+            return httpx.Response(200, json={"code": 0, "data": {"uid": 99}})
+        if request.url.path.endswith("/getOnlineGoldRank"):
+            ruid = request.url.params.get("ruid")
+            calls.append(f"rank:{ruid}")
+            if ruid != "99":
+                return httpx.Response(200, json={"code": -400, "message": "bad ruid"})
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "onlineNum": 1,
+                        "OnlineRankItem": [{"userRank": 1, "uid": 7, "name": "观众", "score": 10}],
+                    },
+                },
+            )
+        raise AssertionError(request.url.path)
+
+    snapshot = make_service(handler).get_online_gold_rank(100, 42)
+    assert len(snapshot.entries) == 1
+    assert calls == ["rank:42", "info", "rank:99"]
+
+
 def test_get_online_gold_rank_parses_text_entries() -> None:
     seen: dict[str, str] = {}
 
