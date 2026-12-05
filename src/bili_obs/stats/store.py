@@ -8,6 +8,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+GOLD_COIN_PER_RMB = 1000.0
+
+
+def gold_coin_to_rmb(coin: float) -> float:
+    return max(0.0, float(coin)) / GOLD_COIN_PER_RMB
+
 
 @dataclass(slots=True)
 class SessionSnapshot:
@@ -65,6 +71,14 @@ class SessionRecord:
     def when(self) -> str:
         return datetime.fromtimestamp(self.started_at).strftime("%Y-%m-%d %H:%M")
 
+    @property
+    def gift_rmb(self) -> float:
+        return gold_coin_to_rmb(self.gift_value)
+
+    @property
+    def total_rmb(self) -> float:
+        return self.gift_rmb + max(0.0, self.sc_value)
+
 
 @dataclass(slots=True)
 class CareerBaseline:
@@ -90,6 +104,8 @@ class CareerSummary:
     avg_fps: float
     dropped_frames: int
     top_areas: tuple[tuple[str, int], ...]
+    gift_coin: float = 0.0
+    sc_rmb: float = 0.0
 
 
 class StatsStore:
@@ -270,10 +286,12 @@ class StatsStore:
             fields.append("单场时长")
         if snapshot.danmaku_count > max([row.danmaku_count for row in prior] + [0]):
             fields.append("单场弹幕数")
-        if snapshot.gift_value + snapshot.sc_value > max(
-            [row.gift_value + row.sc_value for row in prior] + [baseline.total_gift_value, 0]
+        gift_rmb = snapshot.gift_value / GOLD_COIN_PER_RMB
+        if gift_rmb + snapshot.sc_value > max(
+            [row.gift_value / GOLD_COIN_PER_RMB + row.sc_value for row in prior]
+            + [baseline.total_gift_value, 0]
         ):
-            fields.append("单场礼物价值")
+            fields.append("单场礼物/SC收入")
         return tuple(fields)
 
     def recover_unfinished(self) -> list[int]:
@@ -359,9 +377,9 @@ class StatsStore:
         total_count = len(sessions) + baseline.total_sessions
         max_online = max([row.peak_online for row in sessions] + [baseline.max_online, 0])
         total_danmaku = sum(row.danmaku_count for row in sessions) + baseline.total_danmaku
-        gift_value = (
-            sum(row.gift_value + row.sc_value for row in sessions) + baseline.total_gift_value
-        )
+        gift_coin = sum(row.gift_value for row in sessions)
+        sc_rmb = sum(row.sc_value for row in sessions)
+        gift_value = gift_coin / GOLD_COIN_PER_RMB + sc_rmb + baseline.total_gift_value
         first_date = baseline.first_live_date
         if not first_date and sessions:
             first_date = datetime.fromtimestamp(min(row.started_at for row in sessions)).strftime(
@@ -400,6 +418,8 @@ class StatsStore:
             avg_fps=avg_fps,
             dropped_frames=dropped,
             top_areas=top_areas,
+            gift_coin=gift_coin,
+            sc_rmb=sc_rmb,
         )
 
     def achievement_records(self) -> dict[str, tuple[float, int, float]]:

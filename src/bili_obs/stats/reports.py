@@ -50,8 +50,9 @@ def write_session_reports(record: SessionRecord, directory: Path) -> tuple[Path,
 - 最高高能：{record.peak_online}
 - 弹幕总数：{record.danmaku_count}
 - 活跃发言 UID：{record.active_uid_count}
-- 礼物：{record.gift_count} 件，价值 ¥{record.gift_value:.2f}
+- 礼物：{record.gift_count} 件，{record.gift_value:.0f} 金瓜子（约 ¥{record.gift_rmb:.2f}）
 - SC：{record.sc_count} 条，价值 ¥{record.sc_value:.2f}
+- 礼物/SC 合计：¥{record.total_rmb:.2f}
 - OBS 平均码率：{record.obs_avg_bitrate:.0f} kbps
 - OBS 平均 FPS：{record.obs_avg_fps:.1f}
 - 累计丢帧：{record.obs_dropped_frames}
@@ -93,7 +94,7 @@ def write_session_reports(record: SessionRecord, directory: Path) -> tuple[Path,
 {card("最高高能", str(record.peak_online))}
 {card("弹幕总数", str(record.danmaku_count))}
 {card("活跃 UID", str(record.active_uid_count))}
-{card("礼物价值", f"¥{record.gift_value + record.sc_value:.2f}")}
+{card("礼物/SC 收入", f"¥{record.total_rmb:.2f}")}
 {card("平均码率", f"{record.obs_avg_bitrate:.0f} kbps")}
 {card("平均 FPS", f"{record.obs_avg_fps:.1f}")}
 {card("丢帧/峰值", f"{record.obs_dropped_frames} / {record.obs_peak_drop_rate:.2f}%")}
@@ -116,7 +117,7 @@ def write_career_report(
     rows = "".join(
         f"<tr><td>{html.escape(item.when)}</td><td>{html.escape(item.title or '未命名')}</td>"
         f"<td>{format_duration(item.duration_seconds)}</td><td>{item.peak_online}</td>"
-        f"<td>{item.danmaku_count}</td><td>¥{item.gift_value + item.sc_value:.2f}</td></tr>"
+        f"<td>{item.danmaku_count}</td><td>¥{item.total_rmb:.2f}</td></tr>"
         for item in sessions
     )
     scope = "主播生涯总计" if summary.scope == "career" else "仅本程序记录"
@@ -128,7 +129,7 @@ def write_career_report(
 <div class="card"><div class="k">总时长</div><div class="v">{format_duration(summary.duration_seconds)}</div></div>
 <div class="card"><div class="k">最高高能</div><div class="v">{summary.max_online}</div></div>
 <div class="card"><div class="k">累计弹幕</div><div class="v">{summary.danmaku_count}</div></div>
-<div class="card"><div class="k">礼物总值</div><div class="v">¥{summary.gift_value:.2f}</div></div>
+<div class="card"><div class="k">礼物/SC 收入</div><div class="v">¥{summary.gift_value:.2f}</div></div>
 </div><h2>历史场次</h2><table><tr><th>时间</th><th>标题</th><th>时长</th><th>高能</th><th>弹幕</th><th>礼物</th></tr>{rows}</table>
 <h2>说明</h2><p class="muted">本报告由 BiliOBSLive 本地生成，仅包含本地统计文本，不上传音频或个人凭证。</p>
 </div></body></html>"""

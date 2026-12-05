@@ -120,6 +120,10 @@ a.binaries = [
     entry
     for entry in a.binaries
     if not any(marker.lower() in entry[0].replace("/", "\\").lower() for marker in EXCLUDED_BINARY_MARKERS)
+    and not any(
+        token in entry[0].replace("/", "\\").lower()
+        for token in ("msvcp140", "vcruntime140")
+    )
 ]
 a.datas = [
     entry

@@ -4,6 +4,7 @@ import time
 
 from bili_obs.stats import CareerBaseline, SessionSnapshot, StatsStore
 from bili_obs.stats.reports import write_session_reports
+from bili_obs.stats.store import gold_coin_to_rmb
 
 
 def snapshot(started: float, *, peak: int = 100, danmaku: int = 50) -> SessionSnapshot:
@@ -39,6 +40,9 @@ def test_session_roundtrip_and_career_views(tmp_path) -> None:
     assert record.is_record is True
     assert "最高高能人数" in record.record_fields
     assert record.top_phrases["哈哈"] == 3
+    assert record.gift_rmb == 0.03
+    assert record.total_rmb == 30.03
+    assert gold_coin_to_rmb(100) == 0.1
     program = store.career(include_baseline=False)
     assert program.session_count == 1
     assert program.max_online == 100
@@ -55,7 +59,9 @@ def test_session_roundtrip_and_career_views(tmp_path) -> None:
     assert career.session_count == 11
     assert career.duration_seconds == 39600
     assert career.max_online == 500
-    assert career.gift_value == 1060.0
+    assert career.gift_value == 1030.03
+    assert career.gift_coin == 30.0
+    assert career.sc_rmb == 30.0
     assert career.days_since_first >= 1
     assert career.top_areas[0][0] == "虚拟 / 虚拟主播"
     markdown, html = write_session_reports(record, tmp_path / "reports")

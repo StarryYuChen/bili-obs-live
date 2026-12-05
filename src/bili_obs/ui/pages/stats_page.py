@@ -71,7 +71,7 @@ class BaselineDialog(QDialog):
         self.gift_spin.setDecimals(2)
         self.gift_spin.setPrefix("¥ ")
         self.gift_spin.setValue(baseline.total_gift_value)
-        form.addRow("历史累计礼物价值", self.gift_spin)
+        form.addRow("历史累计礼物/SC 收入（¥）", self.gift_spin)
         layout.addLayout(form)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -144,7 +144,7 @@ class StatsPage(QWidget):
                 ("duration", "总时长"),
                 ("max_online", "最高高能"),
                 ("danmaku", "累计弹幕"),
-                ("gift", "礼物总值"),
+                ("gift", "礼物/SC 收入"),
                 ("days", "首播至今"),
             )
         ):
@@ -169,7 +169,7 @@ class StatsPage(QWidget):
         table_layout.addWidget(QLabel("历史场次"))
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ["时间", "标题", "时长", "高能", "弹幕", "礼物", "标记"]
+            ["时间", "标题", "时长", "高能", "弹幕", "礼物/SC", "标记"]
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -216,7 +216,7 @@ class StatsPage(QWidget):
         self.summary_labels["duration"].setText(_duration(summary.duration_seconds))
         self.summary_labels["max_online"].setText(str(summary.max_online))
         self.summary_labels["danmaku"].setText(str(summary.danmaku_count))
-        self.summary_labels["gift"].setText(f"¥{summary.gift_value:,.2f}")
+        self.summary_labels["gift"].setText(f"¥{summary.gift_value:,.2f}\n1000 金瓜子 = ¥1")
         self.summary_labels["days"].setText(
             f"{summary.days_since_first} 天\n{summary.first_live_date}"
             if summary.days_since_first
@@ -239,7 +239,7 @@ class StatsPage(QWidget):
                 _duration(item.duration_seconds),
                 str(item.peak_online),
                 str(item.danmaku_count),
-                f"¥{item.gift_value + item.sc_value:.2f}",
+                f"¥{item.total_rmb:.2f}",
                 "测试" if item.is_test else ("纪录" if item.is_record else ""),
             )
             for column, value in enumerate(values):

@@ -57,6 +57,7 @@ PK 功能已明确取消，不包含任何 PK 事件解析、比分或模拟。
 - Windows 10/11 x64
 - Python 3.11+（开发环境为 3.12.14）
 - OBS Studio 28+（自带 WebSocket 5.x）
+- Microsoft Visual C++ 2015–2022 运行库（OBS 安装通常会一并提供；本包不重复打包 MSVC DLL）
 - `numpy` + `sounddevice`（声学体检；无 scipy/librosa/pydub）
 
 ## 本地运行
@@ -166,6 +167,7 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 - 使用内置 `sqlite3`，数据库位于 `data/stats.db`（安装版在 `%APPDATA%\BiliOBSLive\data`）；
 - 每 60 秒静默 checkpoint，异常退出后下次启动自动结算为「中断场次」；
 - 单场记录包含时长、标题、分区、最高高能、弹幕数、活跃 UID、Top 10 短语、礼物/SC、OBS 健康度均线；
+- 礼物金额按 **1000 金瓜子 = ¥1** 自动换算；SC 按人民币存储，两者分开统计后合并展示；
 - 「复盘与统计」页支持「仅本程序记录 / 主播生涯总计」双口径、历史场次、常播分区、OBS 均线；
 - 停止直播后自动生成 Markdown + HTML 复盘到 `reports/`；
 - 支持历史场次右键标记测试局、删除、查看复盘；
@@ -202,6 +204,7 @@ MSI 安装后程序运行于 `C:\Program Files\BiliOBSLive`，只读安装目录
 ## v0.5.1 修复
 
 - 礼物付费状态不再只依赖 `coin_type`：支持 `SEND_GIFT_V2` Protobuf，并在缺少币种时用 `total_coin` / `price` 兜底；
+- 礼物金额以金瓜子入库、按 1000:1 换算人民币展示，避免把 1 电池礼物显示成 ¥100；
 - 进房昵称支持 `INTERACT_WORD_V2` Protobuf，并兼容 JSON 中字符串形式的 `uinfo`；
 - 高能榜请求遇到账号 UID 与主播 UID 不一致时，通过 `get_info` 自动取主播 UID 重试；
 - 设置页新增可自定义快捷闭麦，使用 Windows `RegisterHotKey`；
